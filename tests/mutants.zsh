@@ -58,7 +58,7 @@ m install-uses-cwd unit install.sh \
   $'if ! [[ -f "${PWD}/bin/agent-shadow" ]]; then' \
   "curl … | zsh inside a checkout installs the unverified local files"
 m guardrail-allows-workspace unit lib/agent-shadow/image/rm-guard.sh \
-  '      /|/root|/workspace|"$HOME"|' '      /|/root|"$HOME"|' "rm -rf /workspace is no longer blocked"
+  '      /|/root|/home/agent|/workspace|"$HOME"|' '      /|/root|/home/agent|"$HOME"|' "rm -rf /workspace is no longer blocked"
 m traffic-hides-dot1 unit lib/agent-shadow/image/traffic-filter.awk \
   'if (ip !~ /^127\./ && ip != "0.0.0.0")' 'if (ip !~ /^127\./ && ip !~ /\.1$/ && ip != "0.0.0.0")' \
   "traffic hides every address ending in .1, including the Mac (gateway) and 1.1.1.1"
@@ -75,6 +75,16 @@ m image-always-current unit lib/agent-shadow/image.zsh \
 m completion-drift unit completions/_agent-shadow \
   "    'uninstall:Remove workspaces, their volumes and the config (--purge: images and toolchains too)'" '' \
   "a command is missing from the zsh completion"
+m tools-missing-image unit lib/agent-shadow/cmd_tools.zsh \
+  $'  _image_exists "$tag" || \\\n    _die "Base image \'${tag}\' not found.\\n  Run \'agent-shadow init --distro ${distro}\' first to build it."\n' \
+  '' \
+  "tools skips the local image check and tries to pull agent-base from Docker Hub"
+m register-loses-distro unit lib/agent-shadow/cmd_register.zsh \
+  '    if _registry_lookup_path "$target_dir"; then' '    if false; then' \
+  "re-registering a workspace without --distro resets its distro to default"
+m tools-ignores-workspace-distro unit lib/agent-shadow/cmd_tools.zsh \
+  '    if _registry_lookup "${PWD:A}"; then' '    if false; then' \
+  "tools inside a workspace ignores its registered distro"
 
 # ---- real Mac (tests/mac_e2e_test.zsh --only <sections>) -------------------------------------
 m stop-skips-change-check mac:lifecycle lib/agent-shadow/cmd_stop.zsh \
@@ -114,7 +124,7 @@ m mise-writable mac:run lib/agent-shadow/session.zsh \
 m workspace-readonly mac:run lib/agent-shadow/session.zsh \
   '    --volume "${root}:/workspace"' '    --volume "${root}:/workspace:ro"' "the agent cannot write the project"
 m home-not-persistent mac:run lib/agent-shadow/session.zsh \
-  $'    --volume "home-${slug}:/root"\n' '' "/root is lost after every session"
+  $'    --volume "home-${slug}:/home/agent"\n' '' "/home/agent is lost after every session"
 m env-file-ignored mac:run lib/agent-shadow/session.zsh \
   '      reply+=(--env "$line")' '      true' "--env-file never reaches the container"
 m publish-all-interfaces mac:lifecycle lib/agent-shadow/session.zsh \
@@ -162,6 +172,13 @@ m traffic-awk-buffered mac:traffic lib/agent-shadow/image/traffic-monitor.sh \
 m prompt-missing mac:run lib/agent-shadow/image/profile.sh \
   "    *i*) PS1=" "    *i*) _PS1=" \
   "interactive shells get Ubuntu's plain prompt instead of the agent-shadow one"
+m runs-as-root mac:run lib/agent-shadow/image/entrypoint.sh \
+  'exec /usr/local/bin/as-agent "$@"' 'exec "$@"' \
+  "sessions run as root instead of the non-root 'agent' user"
+m attach-runs-as-root mac:lifecycle lib/agent-shadow/cmd_run.zsh \
+  '      _integrity_run "$workspace_root" _run exec "${exec_args[@]}" "$target" /usr/local/bin/as-agent "${exec_cmd[@]}"' \
+  '      _integrity_run "$workspace_root" _run exec "${exec_args[@]}" "$target" "${exec_cmd[@]}"' \
+  "run attaching to a running container runs as root instead of 'agent'"
 
 
 # ---------------------------------------------------------------------------

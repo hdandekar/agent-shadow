@@ -1,5 +1,5 @@
 # cmd_wash.zsh — `agent-shadow wash` command
-# Resets the persistent /root volume (home-<slug>) for a clean slate.
+# Resets the persistent /home/agent volume (home-<slug>) for a clean slate.
 
 cmd_wash() {
   local target=""
@@ -41,11 +41,11 @@ cmd_wash() {
   # List directories/files inside the home volume to be deleted
   local -a items_found=()
   local raw_ls
-  raw_ls="$(command container run --rm --volume "${vol_home}:/root" "$tag" ls -A /root 2>/dev/null || true)"
+  raw_ls="$(command container run --rm --env AGENT_SHADOW_NO_TRAFFIC=1 --volume "${vol_home}:/home/agent" "$tag" ls -A /home/agent 2>/dev/null || true)"
   items_found=(${(f)raw_ls})
 
   print -P "\n%F{yellow}⚠️  WARNING: You are about to wash the agent state for '%B${slug}%b'%f"
-  print -P "   This will permanently reset /root (volume: %B${vol_home}%b)."
+  print -P "   This will permanently reset /home/agent (volume: %B${vol_home}%b)."
 
   if (( ${#items_found} > 0 )); then
     print -P "   The following items will be wiped:"

@@ -50,7 +50,7 @@ cmd_uninstall() {
   _heading "agent-shadow uninstall"
   _info "This permanently removes:"
   (( ${#cnames} )) && _info "  containers: ${cnames[*]}"
-  (( ${#vnames} )) && _info "  volumes:    ${vnames[*]}   (agent logins, history, /root state$( (( purge )) && print ', toolchains'))"
+  (( ${#vnames} )) && _info "  volumes:    ${vnames[*]}   (agent logins, history, home state$( (( purge )) && print ', toolchains'))"
   (( ${#nnames} )) && _info "  networks:   ${nnames[*]}"
   (( ${#inames} )) && _info "  images:     ${inames[*]}"
   _info "  config:     ${CONF_DIR} (workspace registry, egress approvals)"

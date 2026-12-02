@@ -22,7 +22,7 @@ agent-shadow run claude
 | :--- | :--- |
 | can read and change the project folder (it is your Mac folder, mounted at `/workspace`) | yes |
 | sees your home folder, `~/.ssh`, `~/.aws`, the Keychain, other projects | no |
-| keeps its login, history and session IDs between sessions (per-project `/root`) | yes, until `agent-shadow wash` |
+| keeps its login, history and session IDs between sessions (per-project `/home/agent`) | yes, until `agent-shadow wash` |
 | can change the shared toolchains (Node, Python, agent CLIs) other projects use | no, they are read-only |
 | has internet access | yes by default; with `--isolated` only to allowed hosts, and you're asked about the rest |
 | can reach services listening on your Mac's network interfaces | yes, also with `--isolated` |
@@ -65,7 +65,7 @@ cd ~/work/my-app
 agent-shadow run claude
 ```
 
-The first `claude` asks you to log in; the login is kept in that project's `/root`, so you do it once per
+The first `claude` asks you to log in; the login is kept in that project's `/home/agent`, so you do it once per
 project. Prefer an API key? `agent-shadow run --env ANTHROPIC_API_KEY claude` passes your Mac's value in.
 
 `agent-shadow doctor` checks the setup if something doesn't work.
@@ -101,14 +101,14 @@ agent-shadow run --env-file .env bash     # options for agent-shadow go before t
 ```
 
 A shell in the VM shows `[agent-shadow:<project>]` in orange before the path, so you can tell it from a Mac
-terminal (a `PS1` in that project's `/root/.bashrc` replaces it).
+terminal (a `PS1` in that project's `/home/agent/.bashrc` replaces it).
 
 Every `run` starts a fresh container and removes it when you exit. What survives:
 
 | Where | Kept after exit? |
 | :--- | :--- |
 | `/workspace` (your project folder) | yes, it's your Mac folder |
-| `/root` (logins, history, `~/.local/bin`, `uv tool install`, …) | yes, per project, until `agent-shadow wash` |
+| `/home/agent` (logins, history, `~/.local/bin`, `uv tool install`, …) | yes, per project, until `agent-shadow wash` |
 | toolchains installed with `agent-shadow tools` | yes, in every project |
 | `apt-get install …` in the session | no: add it to the image ([Customizing the image](#customizing-the-image)) |
 
@@ -213,7 +213,7 @@ that session with a stale, possibly broken view. So when sessions run, `tools` l
   ⚠ 'tools' writes to the shared toolchains ('mise-store'). These sessions have it mounted and must stop first:
     wheres-shadow          agent-shadow run bash
     my-app                 background container (agent-shadow start): what runs in it stops too
-  Project files and each workspace's /root are kept; only the running programs end.
+  Project files and each workspace's /home/agent are kept; only the running programs end.
 Stop them and continue? [y/N]
 ```
 
@@ -241,7 +241,7 @@ agent-shadow init --force
 The append file is inserted into [the Containerfile](lib/agent-shadow/image/Containerfile). Don't replace the
 Containerfile itself, because agent-shadow relies on what is in it. After an agent-shadow upgrade or a change
 to your append file, `run` warns that the image is out of date. It keeps working until you run
-`agent-shadow init --force`, and rebuilding loses nothing, because projects, `/root` and toolchains are not in the image.
+`agent-shadow init --force`, and rebuilding loses nothing, because projects, `/home/agent` and toolchains are not in the image.
 
 `ubuntu26` (Ubuntu 26.04) is also available: `agent-shadow init --distro ubuntu26`, then
 `register --distro ubuntu26` or `run --distro ubuntu26`. Other distributions are on the
@@ -250,9 +250,9 @@ to your append file, `run` warns that the image is out of date. It keeps working
 ### Resetting and removing
 
 ```bash
-agent-shadow wash                        # empty this project's /root (logins, history); project files stay
+agent-shadow wash                        # empty this project's /home/agent (logins, history); project files stay
 agent-shadow unregister ~/work/my-app    # forget a project
-agent-shadow uninstall                   # remove all projects' containers, /root volumes, networks and config
+agent-shadow uninstall                   # remove all projects' containers, home volumes, networks and config
 agent-shadow uninstall --purge           # ... and the images, toolchains and shadow-net
 brew uninstall agent-shadow
 ```
@@ -290,7 +290,7 @@ at once.
 | `run [opts] <program> [args…]` | Run a program in the project of the current folder |
 | `start [dir] [opts]` / `stop [dir] [--all]` | Start / stop the project's background container |
 | `connect [dir]` (alias `shell`) | Shell in the background container |
-| `wash [dir] [--force]` | Empty the project's `/root` |
+| `wash [dir] [--force]` | Empty the project's `/home/agent` |
 | `tools [--stop] <mise args…>` | Run mise with write access to the toolchains (`--stop`: stop running sessions first) |
 | `list` | Registered projects and what's running in each (`background`, `proxy`, or the program a `run` started) |
 | `traffic [dir] [--all] [--follow] [--clear]` | Recorded DNS lookups and connections |

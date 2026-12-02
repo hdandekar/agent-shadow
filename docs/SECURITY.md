@@ -2,16 +2,16 @@
 
 What `agent-shadow` protects, what it does not, and why some things are deliberately left out.
 
-The starting point: **treat the agent as untrusted code running as root.** An agent can run any shell command, and its own "Allow this command?" prompts can be worked around (subshells, encoded commands, instructions hidden in files it reads). So agent-shadow does not depend on them. Each container runs in a separate Linux VM. The guest can access host files through explicit mounts and can read any environment variables passed into it; network reachability is separate from those filesystem boundaries. This limits direct host access, but does not stop the agent changing mounted project files or establish that every VM escape is impossible.
+The starting point: **treat the agent as untrusted code inside a separate Linux VM.** Sessions run as a non-root user (`agent`, without `sudo`), and an agent can run any shell command as that user; its own "Allow this command?" prompts can be worked around (subshells, encoded commands, instructions hidden in files it reads). So agent-shadow does not depend on them. Each container runs in a separate Linux VM. The guest can access host files through explicit mounts and can read any environment variables passed into it; network reachability is separate from those filesystem boundaries. This limits direct host access, but does not stop the agent changing mounted project files or establish that every VM escape is impossible.
 
 ---
 
 ## 1. Design choices
 
 ### SSH keys are not mounted (`~/.ssh`)
-* **The risk:** agents install packages (`npm install`, `pip install`, `cargo build`). A malicious package's install script runs as root and could read `~/.ssh/id_*` and send it anywhere.
+* **The risk:** agents install packages (`npm install`, `pip install`, `cargo build`). A malicious package's install script runs in the same container and could read `~/.ssh/id_*` and send it anywhere.
 * **The damage:** an SSH key usually opens your repositories and often servers too.
-* **What we do:** SSH keys are never mounted. The agent edits files in `/workspace`; you review `git diff` and push from the Mac (`agent-shadow git push`). The image has no SSH client either, though root could install one. This protects your SSH keys; it does not protect secrets you pass into the container yourself (see §3).
+* **What we do:** SSH keys are never mounted. The agent edits files in `/workspace`; you review `git diff` and push from the Mac (`agent-shadow git push`). The image has no SSH client either, though the agent could still open TCP connections unless `--isolated` is used. This protects your SSH keys; it does not protect secrets you pass into the container yourself (see §3).
 
 ### Agent permission flags are left to you (`--dangerously-skip-permissions`, `--full-auto`)
 * **The risk:** turning these on by default would take the decision away from you.
@@ -24,7 +24,7 @@ The starting point: **treat the agent as untrusted code running as root.** An ag
 ### Shared toolchains (`/opt/mise`) are read-only in sessions
 * **The risk:** `mise-store` is shared by every workspace. If a session could write to it, a malicious package could replace `node`, `python` or an agent CLI for all projects.
 * **What we do:** `/opt/mise` is mounted read-only in `run` and `start`. Installs and upgrades go through `agent-shadow tools` on the Mac, which refuses to run while agent containers are running.
-* **Not covered:** each workspace's own `/root` is writable and persists, so a package can leave files there (`~/.bashrc`, `~/.local/bin`) that run in that workspace's later sessions. `agent-shadow wash` removes them.
+* **Not covered:** each workspace's own `/home/agent` is writable and persists, so a package can leave files there (`~/.bashrc`, `~/.local/bin`) that run in that workspace's later sessions. `agent-shadow wash` removes them.
 
 ### Your home folder is never mounted
 * **The risk:** mounting your home folder would expose documents, browser data, `.aws/credentials` and shell profiles.
@@ -40,11 +40,11 @@ The starting point: **treat the agent as untrusted code running as root.** An ag
 
 The image has a wrapper at `/usr/local/bin/rm`:
 * **Blocks** recursive deletes (`-r`, `-R`, `-rf`, `--recursive`) of:
-  * `/root`, `~`, `$HOME` (the persistent agent state volume)
+  * `/home/agent`, `/root`, `~`, `$HOME` (the persistent agent state volume)
   * `/workspace` (the project bind mount root)
-  * `/`, a literal unexpanded `/*` / `/root/*` / `/workspace/*`, or `.` when the current directory is a protected root
-  * Trailing-slash variants count as the root (`/root/`, `/root/.`, `/workspace//`)
-* **Allows:** everything below the roots (`/workspace/node_modules`, `/tmp/…`, installer temp dirs under `/root/.local`), so normal cleanup works.
+  * `/`, a literal unexpanded `/*` / `/home/agent/*` / `/root/*` / `/workspace/*`, or `.` when the current directory is a protected root
+  * Trailing-slash variants count as the root (`/home/agent/`, `/home/agent/.`, `/workspace//`)
+* **Allows:** everything below the roots (`/workspace/node_modules`, `/tmp/…`, installer temp dirs under `/home/agent/.local`), so normal cleanup works.
 * **When blocked:** exits with code 1 and prints:
   ```text
   🔴 [agent-shadow guardrail] Blocked destructive recursive rm on: /workspace
@@ -60,7 +60,7 @@ The image has a wrapper at `/usr/local/bin/rm`:
 *"Can the agent read environment variables I pass in?"*
 
 ### Who can see what
-1. **In the same container: yes.** Everything runs as root, so any process, including the agent and the packages it installs, can read variables passed with `--env` / `--env-file` (`echo $SECRET_KEY`, `/proc/*/environ`). Don't pass production or broad credentials.
+1. **In the same container: yes.** Everything in a session runs as the same user (`agent`), so any process, including the agent and the packages it installs, can read variables passed with `--env` / `--env-file` (`echo $SECRET_KEY`, `/proc/*/environ`). Don't pass production or broad credentials.
 2. **Direct process/environment access in another container: no.** A database or server in a different container runs in a different VM. The agent cannot read its process memory or environment, but it can call services exposed over a network it can reach. This is not a guarantee that the service's data or operations are safe from the agent; use disposable data and credentials, and don't run agent-controlled code in a service container holding sensitive credentials.
 
 ### What to put in the container
@@ -84,7 +84,7 @@ Testing an integration (Stripe test mode, a staging OAuth app) sometimes needs a
 4. **Run `agent-shadow wash`** afterwards. It deletes and recreates the workspace's `home-<slug>` volume, removing shell history, caches and logs that may contain the key.
 
 ### The Agent's Own API Key / Login Token
-The agent's credential (e.g. `ANTHROPIC_API_KEY`, or the login token saved under `/root/.claude/`) **is** useful outside the container. A well-known, widely used agent lowers the risk of the *agent itself* misbehaving; there are many such agents, commercial and open source. That doesn't protect the token from *other code the agent runs*: anything installed with `npm install` / `pip install` runs as root in the same container and can read `/root`.
+The agent's credential (e.g. `ANTHROPIC_API_KEY`, or the login token saved under `/home/agent/.claude/`) **is** useful outside the container. A well-known, widely used agent lowers the risk of the *agent itself* misbehaving; there are many such agents, commercial and open source. That doesn't protect the token from *other code the agent runs*: anything installed with `npm install` / `pip install` runs as the same user (`agent`) in the same container and can read `/home/agent`.
 
 agent-shadow does not prevent this today. These steps limit the damage:
 1. **One key per workspace** where the vendor allows it, so a leak can be traced and revoked on its own.
@@ -165,13 +165,13 @@ On the default shared Apple Container `shadow-net`, containers have normal inter
 | **Rest of your Mac (`$HOME`, other folders)** | Not mounted | Separate VM | Mac services listening on reachable interfaces are reachable (§6) |
 | **Project folder** | `/workspace`, read-write | Only the registered folder | The agent can change anything in it (§5) |
 | **Agent logins and history** | `home-<slug>`, per workspace | Separate per workspace; `wash` resets | Readable by packages the agent runs (§3) |
-| **Shared runtimes** | `/opt/mise`, read-only | A session can't change them | Per-workspace `/root` is writable and persists |
+| **Shared runtimes** | `/opt/mise`, read-only | A session can't change them | Per-workspace `/home/agent` is writable and persists |
 | **Published ports** | Host side bound to Mac `127.0.0.1`; guest loopback is separate | Published port is bound to the Mac's loopback | — |
 | **Files that run on your Mac** (git hooks, `.envrc`, IDE tasks) | Writable | Listed when a session ends; `agent-shadow git` turns off hooks and some other git settings | Warns only; other git settings, editors and plain `git` still act on them |
 | **Outbound network (`--isolated`)** | Direct public-internet HTTPS blocked in the live probe | Allowlist proxy in its own VM, port 443, Allow/Deny dialog | An allowed host can still receive data; Mac services may be reachable (§6) |
-| **Outbound network (default)** | Normal internet; shared `shadow-net` | `traffic` lists connections | Not blocked; containers on the shared network can reach exposed services on each other; the log can be edited inside the container |
+| **Outbound network (default)** | Normal internet; shared `shadow-net` | `traffic` lists connections | Not blocked; containers on the shared network can reach exposed services on each other |
 | **Agent API key** | In `home-<slug>` or env | One key per workspace, spend limits, revoke + `wash` | Readable inside the container |
-| **`rm -rf` of `/`, `/root`, `/workspace`** | Blocked by wrapper | Catches mistakes | Easy to bypass on purpose |
+| **`rm -rf` of `/`, `/home/agent`, `/workspace`** | Blocked by wrapper | Catches mistakes | Easy to bypass on purpose |
 
 ---
 

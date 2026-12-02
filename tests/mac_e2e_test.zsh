@@ -191,6 +191,9 @@ sec_tools() {
 sec_run() {
   section "run: mounts, toolchains, state, environment"
   CWD="$W1"
+  as run bash -c 'echo "USER=$(id -un) UID=$(id -u)"'
+  expect_in "session runs as non-root user 'agent'" "USER=agent"
+  expect_not_in "session does not run as uid 0" "UID=0"
   as run bash -c 'node -e "console.log(6*7)"'
   expect_in "node executes code in the sandbox" "42"
   check "the run container is gone once the program exits (not running)" '! running "agent-bash-${S1}"'
@@ -211,9 +214,9 @@ sec_run() {
   as run bash -c 'mise install python@3.12'
   expect_nonzero "mise install inside a session fails"
   expect_in "mise install inside a session explains to use 'agent-shadow tools'" "agent-shadow notice"
-  as run bash -c "echo TOKEN-${PFX} > /root/.e2e-token"
-  as run bash -c 'cat /root/.e2e-token'
-  expect_in "/root survives between sessions (per-workspace volume)" "TOKEN-${PFX}"
+  as run bash -c "echo TOKEN-${PFX} > /home/agent/.e2e-token"
+  as run bash -c 'cat /home/agent/.e2e-token'
+  expect_in "/home/agent survives between sessions (per-workspace volume)" "TOKEN-${PFX}"
   export E2E_HOSTVAR=fromhost
   as run --env A=1 --env E2E_HOSTVAR --env-file "${ROOT}/e2e.env" bash -c 'echo "A=$A H=$E2E_HOSTVAR F=$E2E_FILEVAR"'
   expect_in "--env KEY=VAL, --env KEY (from the Mac) and --env-file arrive" "A=1 H=fromhost F=fromfile"
@@ -244,11 +247,13 @@ sec_lifecycle() {
   check "list shows the background container as running for that workspace" '[[ "$(print -r -- "$OUT" | grep -E "^${S1} ")" == *" background "* ]]'
 
   LAST="print commands | agent-shadow connect"
-  RC=0; OUT="$(print -l 'node --version' 'exit' | (cd "$W1" && "$BIN" connect 2>&1))" || RC=$?
+  RC=0; OUT="$(print -l 'id -un' 'node --version' 'exit' | (cd "$W1" && "$BIN" connect 2>&1))" || RC=$?
+  expect_in "connect shell runs as non-root user 'agent'" "agent"
   expect_in "node is available in a connect shell" "v24."
 
-  as run --env-file "${ROOT}/e2e.env" bash -c 'echo "F=$E2E_FILEVAR"; node --version'
+  as run --env-file "${ROOT}/e2e.env" bash -c 'echo "U=$(id -un) F=$E2E_FILEVAR"; node --version'
   expect_in "run attaches to the running container" "attaching to agent-${S1}"
+  expect_in "attached run runs as non-root user 'agent'" "U=agent"
   expect_in "--env-file reaches a session that attaches to a running container" "F=fromfile"
   expect_in "node is available when attaching" "v24."
 
@@ -340,13 +345,13 @@ SH
 
 # ---------------------------------------------------------------------------
 sec_wash() {
-  section "wash: resets /root, keeps the project"
+  section "wash: resets /home/agent, keeps the project"
   CWD="$W1"
   print keep > "${W1}/e2e-keep.txt"
-  as run bash -c "echo WASH-${PFX} > /root/.e2e-wash"
+  as run bash -c "echo WASH-${PFX} > /home/agent/.e2e-wash"
   as wash --force; need "wash --force"
-  as run bash -c 'cat /root/.e2e-wash 2>/dev/null || echo GONE'
-  expect_in "state in /root is gone after wash" "GONE"
+  as run bash -c 'cat /home/agent/.e2e-wash 2>/dev/null || echo GONE'
+  expect_in "state in /home/agent is gone after wash" "GONE"
   check "project files are untouched by wash" '[[ -f "${W1}/e2e-keep.txt" ]]'
   rm -f "${W1}/e2e-keep.txt"
 }
@@ -360,12 +365,12 @@ sec_registry() {
   local s1="$(grep -F "|${d1}|" "$REG" | cut -d'|' -f1)" s2="$(grep -F "|${d2}|" "$REG" | cut -d'|' -f1)"
   check "both folders are registered" '[[ -n "$s1" && -n "$s2" ]]'
   check "they get different slugs (${s1:-?} / ${s2:-?})" '[[ "$s1" != "$s2" ]]'
-  CWD="$d1"; as run bash -c 'echo ONE > /root/who'
-  CWD="$d2"; as run bash -c 'echo TWO > /root/who'
-  CWD="$d1"; as run bash -c 'cat /root/who'
-  expect_in "the first folder keeps its own /root" "ONE"
-  CWD="$d2"; as run bash -c 'cat /root/who'
-  expect_in "the second folder has its own /root" "TWO"
+  CWD="$d1"; as run bash -c 'echo ONE > /home/agent/who'
+  CWD="$d2"; as run bash -c 'echo TWO > /home/agent/who'
+  CWD="$d1"; as run bash -c 'cat /home/agent/who'
+  expect_in "the first folder keeps its own /home/agent" "ONE"
+  CWD="$d2"; as run bash -c 'cat /home/agent/who'
+  expect_in "the second folder has its own /home/agent" "TWO"
   CWD="$ROOT"; as unregister "$d1"
   check "unregister by path removes only that folder" '! grep -qF "|${d1}|" "$REG" && grep -qF "|${d2}|" "$REG"'
   CWD="$d1"; as run bash -c true
@@ -465,7 +470,7 @@ sec_uninstall() {
     "${P}/bin/agent-shadow" uninstall --yes
   expect_rc "agent-shadow uninstall --yes succeeds" 0
   check "workspace container removed" '! exists_container "agent-${S1}"'
-  check "workspace /root volumes removed" '! exists_volume "home-${S1}" && ! exists_volume "home-${S2}"'
+  check "workspace home volumes removed" '! exists_volume "home-${S1}" && ! exists_volume "home-${S2}"'
   check "isolated workspace network removed" '! exists_network "shadow-${S2}-net"'
   check "unrelated home-* volume kept" 'exists_volume "$fv"'
   check "unrelated shadow-* network kept" 'exists_network "$fn"'

@@ -150,8 +150,8 @@ rmw() { local o; o="$(HOME=/root sh "${RMW}/rm" "$@" 2>&1)" || true; [[ "$o" == 
 assert_equal "test copy ends in an echo instead of rm" "1" "$(grep -c 'WOULD-RM' "${RMW}/rm" 2>/dev/null || print 0)"
 assert_equal "allows temp and project subfolders" "allowed allowed allowed allowed" \
   "$(rmw -rf /tmp/tmp.abc) $(rmw -rf /root/.local/bin/tmp.abc) $(rmw -rf /workspace/node_modules) $(rmw -r build)"
-assert_equal "blocks /, /root, /workspace" "blocked blocked blocked" "$(rmw -rf /) $(rmw -rf /root) $(rmw -rf /workspace)"
-assert_equal "blocks trailing-slash and /. variants" "blocked blocked blocked" "$(rmw -rf /root/) $(rmw -rf /root/.) $(rmw -rf /workspace//)"
+assert_equal "blocks /, /root, /home/agent, /workspace" "blocked blocked blocked blocked" "$(rmw -rf /) $(rmw -rf /root) $(rmw -rf /home/agent) $(rmw -rf /workspace)"
+assert_equal "blocks trailing-slash and /. variants" "blocked blocked blocked blocked" "$(rmw -rf /root/) $(rmw -rf /home/agent/) $(rmw -rf /root/.) $(rmw -rf /workspace//)"
 assert_equal "blocks literal unexpanded globs" "blocked blocked" "$(rmw -rf '/*') $(rmw -rf '/root/*')"
 assert_equal "blocks combined flags (-Rf, -fr, --recursive)" "blocked blocked blocked" "$(rmw -Rf /workspace) $(rmw -fr /root) $(rmw --recursive /)"
 assert_equal "non-recursive rm is untouched" "allowed" "$(rmw /root/file.txt)"
@@ -316,6 +316,7 @@ section "Image template (what init builds, and when an image counts as outdated)
 im() { zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; source "$1/image.zsh"; eval "$2"' x "$LIB" "$1" 2>&1; }
 CTX="${T}/ctx"
 im "_image_context ubuntu24 '${CTX}'" >/dev/null
+assert_contains "base image installs libatomic1 for Node.js 26" "libatomic1" "$(grep 'apt-get install' "${CTX}/Containerfile")"
 missing=""
 for f in ${(f)"$(sed -n 's/^COPY //p' "${CTX}/Containerfile" | awk '{ for (i = 1; i < NF; i++) print $i }')"}; do
   [[ -f "${CTX}/${f}" ]] || missing+="${f} "
@@ -342,6 +343,26 @@ print 'RUN echo later' > "${XDG_CONFIG_HOME}/agent-shadow/Dockerfile.ubuntu24.ap
 assert_equal "after the .append file changes it is outdated again" "outdated" \
   "$(im '_image_is_current ubuntu24 agent-base:ubuntu24 && print current || print outdated')"
 rm -f "${XDG_CONFIG_HOME}/agent-shadow/Dockerfile.ubuntu24.append"
+
+: > "${SAFE_BIN}/calls.log"
+out="$("$BIN" tools ls 2>&1)" && rc=0 || rc=$?
+assert_equal "tools fails fast when base image is missing" "1" "$rc"
+assert_contains "…and tells the user to run init" "agent-shadow init --distro ubuntu24" "$out"
+assert_not_contains "…without calling container run (which would try to pull from Docker Hub)" $'\nrun ' $'\n'"$(cat "${SAFE_BIN}/calls.log")"
+
+mkdir -p "${T}/u26"
+"$BIN" register --distro ubuntu26 "${T}/u26" >/dev/null 2>&1
+"$BIN" register --isolated "${T}/u26" >/dev/null 2>&1
+assert_contains "re-registering without --distro keeps the workspace's distro" "|${T:A}/u26|ubuntu26|" "$(cat "$regfile")"
+out="$(cd "${T}/u26" && "$BIN" tools ls 2>&1)" && rc=0 || rc=$?
+assert_contains "tools inside a workspace infers its registered distro" "agent-shadow init --distro ubuntu26" "$out"
+out="$("$BIN" doctor 2>&1)" || true
+assert_contains "doctor separates distro and network cleanly" "distro=ubuntu26, network=" "$out"
+"$BIN" unregister "${T}/u26" >/dev/null 2>&1
+assert_equal "_default_distro_from_images picks single built distro when default is missing" "ubuntu26" \
+  "$(im '_image_exists() { [[ "$1" == agent-base:ubuntu26 ]]; }; _default_distro_from_images')"
+assert_equal "_default_distro_from_images keeps DEFAULT_DISTRO when multiple are built" "ubuntu24" \
+  "$(im '_image_exists() { true; }; _default_distro_from_images')"
 
 print -P "\n%B  Unit results: ${PASS_COUNT} passed, ${FAIL_COUNT} failed (total ${TEST_COUNT})%b\n"
 (( FAIL_COUNT == 0 ))

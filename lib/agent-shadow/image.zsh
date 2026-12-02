@@ -13,6 +13,23 @@ typeset -g IMAGE_APPEND_MARKER='# --- Dockerfile.<distro>.append is inserted her
 _base_tag()     { print -r -- "${AGENT_SHADOW_IMAGE_PREFIX}-base:$1"; }
 _append_file()  { print -r -- "${CONF_DIR}/Dockerfile.$1.append"; }
 
+# _default_distro_from_images : infer distro when --distro was omitted.
+# Uses DEFAULT_DISTRO if its image exists (or if 0 or >=2 supported distros are built);
+# if DEFAULT_DISTRO isn't built and exactly one supported distro image exists, uses that one.
+_default_distro_from_images() {
+  _image_exists "$(_base_tag "$DEFAULT_DISTRO")" && { print -r -- "$DEFAULT_DISTRO"; return 0; }
+  local d
+  local -a built=()
+  for d in "${SUPPORTED_DISTROS[@]}"; do
+    _image_exists "$(_base_tag "$d")" && built+=("$d")
+  done
+  if (( ${#built} == 1 )); then
+    print -r -- "${built[1]}"
+  else
+    print -r -- "$DEFAULT_DISTRO"
+  fi
+}
+
 # _image_exists <name:tag> : the image is in the local store (NAME may carry a registry prefix)
 _image_exists() {
   command container image ls 2>/dev/null | awk -v n="${1%%:*}" -v t="${1##*:}" '
@@ -29,7 +46,7 @@ _image_context() {
     cp "${IMAGE_SRC}/proxy.Containerfile" "${dir}/Containerfile"
     return 0
   fi
-  cp "${IMAGE_SRC}"/{profile.sh,rm-guard.sh,entrypoint.sh,traffic-monitor.sh,traffic-filter.awk} "$dir/"
+  cp "${IMAGE_SRC}"/{as-agent,profile.sh,rm-guard.sh,entrypoint.sh,traffic-monitor.sh,traffic-filter.awk} "$dir/"
   append="$(_append_file "$name")"
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" == "$IMAGE_APPEND_MARKER" ]]; then

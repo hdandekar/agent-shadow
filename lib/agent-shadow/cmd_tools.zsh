@@ -46,7 +46,7 @@ _tools_check_running_agents() {
 
   _warn "'tools' writes to the shared toolchains ('${vol}'). These sessions have it mounted and must stop first:"
   print -l -- "${mine[@]/#/    }" >&2
-  _info "Project files and each workspace's /root are kept; only the running programs end."
+  _info "Project files and each workspace's /home/agent are kept; only the running programs end."
   if (( ! stop )); then
     if [[ -t 0 ]]; then
       local answer=""
@@ -77,11 +77,12 @@ _tools_run_in_store() {
     --env "MISE_DATA_DIR=/opt/mise"
     --env "MISE_GLOBAL_CONFIG_FILE=/opt/mise/config.toml"
     --env "RUSTUP_HOME=/opt/mise/rustup"
-    --env "CARGO_HOME=/root/.cargo"
+    --env "CARGO_HOME=/home/agent/.cargo"
     --env "MISE_CACHE_DIR=/tmp/mise/cache"
     --env "MISE_TMP_DIR=/tmp/mise/tmp"
     --env "BASH_ENV=/etc/profile.d/mise.sh"
-    --env "PATH=/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/root/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    --env "AGENT_SHADOW_NO_TRAFFIC=1"
+    --env "PATH=/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/home/agent/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
   )
 
   _run run "${run_args[@]}" "$tag" /bin/bash --login -c "$bash_cmd"
@@ -91,7 +92,7 @@ _tools_run_in_store() {
 # Main tools dispatcher — direct pass-through to mise
 # ---------------------------------------------------------------------------
 cmd_tools() {
-  local distro="$DEFAULT_DISTRO" stop=0
+  local distro="" stop=0
   local -a mise_args=()
 
   while (( $# )); do
@@ -114,25 +115,34 @@ cmd_tools() {
     mise_args[1]="upgrade"
   fi
 
+  if [[ -z "$distro" ]]; then
+    if _registry_lookup "${PWD:A}"; then
+      distro="$REPLY_DISTRO"
+    else
+      distro="$(_default_distro_from_images)"
+    fi
+  fi
   distro="$(_resolve_distro "$distro")"
   local vol="${MISE_VOLUME[$distro]}"
   local tag; tag="$(_base_tag "$distro")"
 
   _ensure_container_system
+  _image_exists "$tag" || \
+    _die "Base image '${tag}' not found.\n  Run 'agent-shadow init --distro ${distro}' first to build it."
   _tools_check_running_agents "$vol" "$stop" "${(j: :)${(q-)mise_args[@]}}"
   _heading "tools: mise ${mise_args[*]}"
 
   # Run mise with supplied arguments and reshim to ensure binary shims are up to date.
   # Backward-compatible bootstrap for existing images:
-  # 1. Ensure mise is in /opt/mise/bin if only in /root/.local/bin
+  # 1. Ensure mise is in /opt/mise/bin if only in /home/agent/.local/bin
   # 2. Ensure MISE_GLOBAL_CONFIG_FILE is persisted in /opt/mise/config.toml
-  local bootstrap="export PATH=\"/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/root/.local/bin:\$PATH\"; export MISE_GLOBAL_CONFIG_FILE=/opt/mise/config.toml; if [ ! -x /usr/local/bin/mise ] && [ -x /root/.local/bin/mise ]; then mkdir -p /opt/mise/bin && cp -f /root/.local/bin/mise /opt/mise/bin/mise 2>/dev/null || true; fi; if [ -f /root/.config/mise/config.toml ] && [ ! -f /opt/mise/config.toml ]; then cp -f /root/.config/mise/config.toml /opt/mise/config.toml 2>/dev/null || true; fi"
+  local bootstrap="export PATH=\"/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/home/agent/.local/bin:\$PATH\"; export MISE_GLOBAL_CONFIG_FILE=/opt/mise/config.toml; if [ ! -x /usr/local/bin/mise ] && [ -x /home/agent/.local/bin/mise ]; then mkdir -p /opt/mise/bin && cp -f /home/agent/.local/bin/mise /opt/mise/bin/mise 2>/dev/null || true; fi; if [ -f /home/agent/.config/mise/config.toml ] && [ ! -f /opt/mise/config.toml ]; then cp -f /home/agent/.config/mise/config.toml /opt/mise/config.toml 2>/dev/null || true; fi"
   local -a quoted_args=()
   for arg in "${mise_args[@]}"; do
     quoted_args+=("${(q)arg}")
   done
   # Keep mise's own exit code (reshim/cp must not mask a failed install).
-  local bash_cmd="${bootstrap}; mise ${quoted_args[*]}; rc=\$?; cp -f /root/.config/mise/config.toml /opt/mise/config.toml 2>/dev/null || true; mise reshim; exit \$rc"
+  local bash_cmd="${bootstrap}; mise ${quoted_args[*]}; rc=\$?; cp -f /home/agent/.config/mise/config.toml /opt/mise/config.toml 2>/dev/null || true; mise reshim; exit \$rc"
   local rc=0
   _tools_run_in_store "$vol" "$tag" "$bash_cmd" || rc=$?
   if (( rc != 0 )); then

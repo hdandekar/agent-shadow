@@ -62,7 +62,7 @@ _session_container_args() {
     --name "$name"
     --network "$net"
     --volume "${root}:/workspace"
-    --volume "home-${slug}:/root"
+    --volume "home-${slug}:/home/agent"
     --volume "${MISE_VOLUME[$distro]}:/opt/mise:ro"
     --workdir "$workdir"
     --cpus "$S_CPUS"
@@ -73,9 +73,9 @@ _session_container_args() {
   git_email="$(git config --global user.email 2>/dev/null || true)"
   [[ -n "$git_name" ]] && a+=(--env "GIT_FALLBACK_NAME=${git_name}")
   [[ -n "$git_email" ]] && a+=(--env "GIT_FALLBACK_EMAIL=${git_email}")
-  # /root/.local/bin last: user-level installs (pip --user, uv tool, install scripts) live in the
-  # persistent /root volume and should be found next session, without shadowing system tools.
-  a+=(--env "PATH=/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/root/.local/bin")
+  # /home/agent/.local/bin last: user-level installs (pip --user, uv tool, install scripts) live in the
+  # persistent /home/agent volume and should be found next session, without shadowing system tools.
+  a+=(--env "PATH=/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/home/agent/.local/bin")
   a+=(--env "MISE_GLOBAL_CONFIG_FILE=/opt/mise/config.toml" --env "TERM=${TERM:-xterm-256color}")
   a+=(--env "AGENT_SHADOW_WORKSPACE=${slug}")   # shown in the shell prompt (profile.sh)
   local pub host_port container_port

@@ -145,8 +145,8 @@ WORKSPACE INTEGRITY (files that can run code on your Mac)
 
 SESSION PERSISTENCE
   Agent session state (--resume IDs, auth tokens, shell history) persists across
-  container restarts. /root inside the container is a named volume (home-<slug>)
-  that survives `--rm`. Each registered workspace has its own isolated /root.
+  container restarts. /home/agent inside the container is a named volume (home-<slug>)
+  that survives `--rm`. Each registered workspace has its own isolated /home/agent.
 
 EOF
 }

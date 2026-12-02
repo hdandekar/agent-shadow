@@ -32,12 +32,12 @@ is created if missing and never removed. Approval dialogs are suppressed.
 | :--- | :--- |
 | setup | `init`, `register`, `register --isolated`, `tools use -g` work without a terminal |
 | tools | toolchains installed with `tools` are on PATH in a session; `tools` refuses while a session runs, names it, and stops nothing; `tools --stop` stops it and runs mise |
-| run | the container is removed when the program exits (also an interactive shell); project mounted read-write at `/workspace`; a subfolder maps to the same subfolder; `/opt/mise` read-only; `mise install` in a session explains what to do; `/root` persists per workspace; `--env`, `--env KEY`, `--env-file` arrive; the exit code is returned; an interactive shell's prompt names the workspace; a git hook written by the session is reported |
-| lifecycle | `list` shows the background container as running; `start -p` publishes on 127.0.0.1 only (not on the Mac's network address); `connect` and an attaching `run` get the toolchains and `--env-file`; `stop` reports files changed since `start` and removes the container |
+| run | the container is removed when the program exits (also an interactive shell); sessions run as non-root `agent`; project mounted read-write at `/workspace`; a subfolder maps to the same subfolder; `/opt/mise` read-only; `mise install` in a session explains what to do; `/home/agent` persists per workspace; `--env`, `--env KEY`, `--env-file` arrive; the exit code is returned; an interactive shell's prompt names the workspace; a git hook written by the session is reported |
+| lifecycle | `list` shows the background container as running; `start -p` publishes on 127.0.0.1 only (not on the Mac's network address); `connect` and an attaching `run` run as `agent` and get the toolchains and `--env-file`; `stop` reports files changed since `start` and removes the container |
 | network | a running container is reused only on the requested network (shared vs `--isolated`, for `run` and `connect`); a refused run starts no proxy; `stop` stops the workspace's proxy |
 | egress | an `--isolated` network has no direct internet; an allowlisted registry works through the proxy; other hosts are refused and reported; `egress allow` takes effect; approval during a session works on retry and is stored for that workspace only; the proxy stops with the session |
-| wash | `/root` is emptied, project files are untouched |
-| registry | two folders with the same name get separate slugs and separate `/root`; `unregister` by path removes only that folder |
+| wash | `/home/agent` is emptied, project files are untouched |
+| registry | two folders with the same name get separate slugs and separate `/home/agent`; `unregister` by path removes only that folder |
 | traffic | a host not on the allowlist is listed; `'*.example.org'` covers `example.org` exactly as in the proxy; a connection to the Mac (gateway) is listed and labelled; `--all`, `--clear` |
 | doctor | finds the images; reports a registered folder that is gone; reports an image built from an older template, and `run` warns about it but still runs |
 | stopall | `stop --all` stops workspace containers and leaves another `agent-*` container running; `tools --stop` refuses while that container runs and leaves it alone |

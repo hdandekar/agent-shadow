@@ -63,5 +63,5 @@ cmd_connect() {
 
   _heading "Connecting to ${cname}"
   _integrity_run "$workspace_root" \
-    _run exec --interactive "${tty_arg[@]}" --env "TERM=${TERM:-xterm-256color}" "$cname" /bin/bash --login
+    _run exec --interactive "${tty_arg[@]}" --env "TERM=${TERM:-xterm-256color}" "$cname" /usr/local/bin/as-agent /bin/bash --login
 }

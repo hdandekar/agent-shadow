@@ -41,7 +41,7 @@ cmd_start() {
   _info "Workspace : ${workspace_root} → /workspace"
   _info "Container : ${cname}"
   _info "Network   : ${net}"
-  _info "Home vol  : home-${slug} → /root"
+  _info "Home vol  : home-${slug} → /home/agent"
 
   _session_container_args "$cname" "$net" "$workspace_root" "$slug" "$distro" /workspace
   local -a run_args=(--detach "${reply[@]}")

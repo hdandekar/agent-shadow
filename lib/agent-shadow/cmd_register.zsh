@@ -5,7 +5,7 @@
 readonly -a _FORBIDDEN_PATHS=("/" "$HOME" "/Users")
 
 cmd_register() {
-  local target_dir="" distro="$DEFAULT_DISTRO"
+  local target_dir="" distro=""
   local isolated_flag=0 custom_net="" custom_subnet=""
 
   while (( $# )); do
@@ -36,6 +36,13 @@ cmd_register() {
   [[ ! -d "$target_dir" ]] && \
     _die "Directory does not exist: ${target_dir}"
 
+  if [[ -z "$distro" ]]; then
+    if _registry_lookup_path "$target_dir"; then
+      distro="$REPLY_DISTRO"
+    else
+      distro="$(_default_distro_from_images)"
+    fi
+  fi
   distro="$(_resolve_distro "$distro")"
 
   local slug net vol_home

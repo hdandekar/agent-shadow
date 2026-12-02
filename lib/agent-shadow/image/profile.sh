@@ -1,9 +1,13 @@
 # /etc/profile.d/mise.sh — environment for every shell in an agent-shadow container
 export PATH="/opt/mise/shims:/opt/mise/bin:/usr/local/bin:$PATH"
+case ":$PATH:" in
+  *:/home/agent/.local/bin:*) ;;
+  *) export PATH="$PATH:/home/agent/.local/bin" ;;
+esac
 export MISE_DATA_DIR=/opt/mise
 export MISE_GLOBAL_CONFIG_FILE=/opt/mise/config.toml
 export RUSTUP_HOME=/opt/mise/rustup
-export CARGO_HOME=/root/.cargo
+export CARGO_HOME=/home/agent/.cargo
 
 # /opt/mise is read-only in sessions: explain instead of failing with a read-only error
 mise() {
@@ -30,7 +34,7 @@ if [ -n "${GIT_FALLBACK_EMAIL:-}" ] && ! git config --global user.email >/dev/nu
 fi
 
 # Interactive bash: a prompt that can't be mistaken for a Mac terminal, in the orange of the
-# Mac-side [agent-shadow] output (256-colour 208). A PS1 set in /root/.bashrc (read later) wins.
+# Mac-side [agent-shadow] output (256-colour 208). A PS1 set in ~/.bashrc (read later) wins.
 if [ -n "${BASH_VERSION:-}" ]; then
   case "$-" in
     *i*) PS1='\[\e[38;5;208m\][agent-shadow:${AGENT_SHADOW_WORKSPACE:-?}]\[\e[0m\] \[\e[1;34m\]\w\[\e[0m\] \$ ' ;;

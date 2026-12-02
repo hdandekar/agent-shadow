@@ -80,7 +80,7 @@ cmd_run() {
     local -a exec_args=(--interactive "${tty_arg[@]}" --workdir "$container_cwd" --env "TERM=${TERM:-xterm-256color}")
     exec_args+=("${env_args[@]}" "${egress_env[@]}")
     _egress_session_run "$egress_active" "$slug" \
-      _integrity_run "$workspace_root" _run exec "${exec_args[@]}" "$target" "${exec_cmd[@]}"
+      _integrity_run "$workspace_root" _run exec "${exec_args[@]}" "$target" /usr/local/bin/as-agent "${exec_cmd[@]}"
     return $?
   fi
 
@@ -95,7 +95,7 @@ cmd_run() {
   _info "CWD inside: ${container_cwd}"
   _info "Network   : ${net}"
   (( egress_active )) && _info "Egress    : approval proxy (denied hosts open an Allow/Deny dialog)"
-  _info "Home vol  : home-${slug} → /root (rw)"
+  _info "Home vol  : home-${slug} → /home/agent (rw)"
   _info "Mise vol  : ${MISE_VOLUME[$distro]} → /opt/mise (ro)"
 
   _session_container_args "agent-${agent_id}-${slug}" "$net" "$workspace_root" "$slug" "$distro" "$container_cwd"

@@ -1,9 +1,9 @@
 #!/bin/sh
-# traffic-monitor.sh — records each new DNS lookup and outbound TCP connection to /root/.traffic.log
-# (a record for review, not protection: root in the container can stop it or edit the log)
+# traffic-monitor.sh — records each new DNS lookup and outbound TCP connection to /home/agent/.traffic.log
+# (runs as root under entrypoint.sh while the agent runs as non-root 'agent')
 #   traffic-monitor.sh                 capture with tcpdump and record (started by entrypoint.sh)
 #   traffic-monitor.sh --record-only   record `tcpdump -l -n` lines read from stdin (used by the tests)
-LOGFILE="${TRAFFIC_LOG:-/root/.traffic.log}"
+LOGFILE="${TRAFFIC_LOG:-/home/agent/.traffic.log}"
 FILTER="${TRAFFIC_FILTER:-/usr/local/lib/agent-shadow/traffic-filter.awk}"
 
 # mawk (Ubuntu's awk) reads a pipe in large blocks unless -W interactive: without it, the few

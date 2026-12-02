@@ -89,12 +89,12 @@ cmd_doctor() {
   # 5. Registered workspaces
   _info "Registered workspaces:"
   _registry_init
-  local found=0 slug abspath reg_distro
-  while IFS='|' read -r slug abspath reg_distro; do
+  local found=0 slug abspath reg_distro reg_net
+  while IFS='|' read -r slug abspath reg_distro reg_net; do
     [[ -z "$slug" || "$slug" == \#* ]] && continue
     found=1
     if [[ -d "$abspath" ]]; then
-      _ok "  ${abspath}  (slug=${slug}, distro=${reg_distro})"
+      _ok "  ${abspath}  (slug=${slug}, distro=${reg_distro}, network=${reg_net:-shadow-net})"
     else
       _warn "  ${abspath}  (slug=${slug}) — directory no longer exists!"
       all_ok=0

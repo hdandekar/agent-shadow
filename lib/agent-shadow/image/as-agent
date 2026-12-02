@@ -1,0 +1,11 @@
+#!/bin/sh
+# as-agent — run a command as the non-root 'agent' user.
+# Used by entrypoint.sh (after starting traffic-monitor) and by `container exec` sessions.
+set -e
+if [ "$(id -u)" -eq 0 ]; then
+  uid="$(id -u agent)"
+  gid="$(id -g agent)"
+  export HOME=/home/agent USER=agent LOGNAME=agent
+  exec setpriv --reuid="$uid" --regid="$gid" --init-groups -- "$@"
+fi
+exec "$@"

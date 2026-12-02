@@ -21,7 +21,7 @@ A `#!/bin/zsh` CLI (`bin/agent-shadow` and `lib/agent-shadow/*.zsh`), a checkout
 
 3. **Storage & Runtime Model:**
    - **Toolchains (`mise-store` volume):** Mounted read-only at `/opt/mise` during `agent-shadow run`. Gated read-write access during `agent-shadow tools`.
-   - **Workspace State (`home-<slug>` volume):** Mounted persistent at `/root` per registered project. Holds agent session IDs, memories, tokens, bash history, and `~/.m2` caches across container terminations.
+   - **Workspace State (`home-<slug>` volume):** Mounted persistent at `/home/agent` per registered project (sessions run as non-root `agent`). Holds agent session IDs, memories, tokens, bash history, and `~/.m2` caches across container terminations.
    - **Workspace Files:** Host directory bind-mounted at `/workspace` with relative subdirectory tracking.
 
 4. **Security & Guardrails:**

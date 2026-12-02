@@ -9,7 +9,7 @@ ARG MISE_SHA256
 ENV MISE_DATA_DIR=/opt/mise \
     MISE_GLOBAL_CONFIG_FILE=/opt/mise/config.toml \
     RUSTUP_HOME=/opt/mise/rustup \
-    CARGO_HOME=/root/.cargo \
+    CARGO_HOME=/home/agent/.cargo \
     MISE_CACHE_DIR=/tmp/mise/cache \
     MISE_TMP_DIR=/tmp/mise/tmp \
     BASH_ENV=/etc/profile.d/mise.sh \
@@ -17,14 +17,25 @@ ENV MISE_DATA_DIR=/opt/mise \
     PATH="/opt/mise/shims:/opt/mise/bin:/usr/local/bin:$PATH"
 
 # ca-certificates, curl, git: mise and agents. unzip, xz-utils: archives mise unpacks.
+# libatomic1: required by Node.js 26's Linux binary.
 # tcpdump, e2fsprogs (chattr): `agent-shadow traffic`. No compilers: mise installs prebuilt
 # Node, Python and Java; add build-essential in your .append file if a tool needs one.
 RUN apt-get update -y && \
-    apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils tcpdump e2fsprogs && \
+    apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils tcpdump e2fsprogs libatomic1 && \
     rm -rf /var/lib/apt/lists/*
 
 # /workspace is owned by your Mac user; without this git refuses it ("dubious ownership")
 RUN git config --system --add safe.directory '*'
+
+# Default non-root user 'agent' (reuses UID 1000 if 'ubuntu' exists, else creates UID 1000).
+# No sudo; entrypoint.sh drops from root to 'agent' after starting traffic-monitor.
+RUN if id -u agent >/dev/null 2>&1; then \
+      true; \
+    elif id -u ubuntu >/dev/null 2>&1; then \
+      usermod -l agent -d /home/agent -m ubuntu && groupmod -n agent ubuntu; \
+    else \
+      useradd -m -s /bin/bash -u 1000 -U agent; \
+    fi
 
 # mise, pinned by version and SHA-256 (Apple container runs arm64 Linux only)
 RUN arch="$(uname -m)" && \
@@ -32,17 +43,18 @@ RUN arch="$(uname -m)" && \
     curl -fsSL -o /usr/local/bin/mise \
       "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-arm64" && \
     echo "${MISE_SHA256}  /usr/local/bin/mise" | sha256sum -c - && \
-    chmod +x /usr/local/bin/mise && \
-    mkdir -p /opt/mise/bin /root/.local/bin && \
+    chmod 755 /usr/local/bin/mise && \
+    mkdir -p /opt/mise/bin /home/agent/.local/bin && \
     cp -f /usr/local/bin/mise /opt/mise/bin/mise && \
-    ln -sf /usr/local/bin/mise /root/.local/bin/mise && \
-    mise --version && mise settings set experimental true
+    ln -sf /usr/local/bin/mise /home/agent/.local/bin/mise && \
+    chown -R agent:agent /opt/mise /home/agent && \
+    su -s /bin/sh agent -c "mise --version && mise settings set experimental true"
 
 COPY profile.sh /etc/profile.d/mise.sh
 COPY rm-guard.sh /usr/local/bin/rm
-COPY entrypoint.sh traffic-monitor.sh /usr/local/bin/
+COPY as-agent entrypoint.sh traffic-monitor.sh /usr/local/bin/
 COPY traffic-filter.awk /usr/local/lib/agent-shadow/traffic-filter.awk
-RUN chmod 755 /etc/profile.d/mise.sh /usr/local/bin/rm /usr/local/bin/entrypoint.sh /usr/local/bin/traffic-monitor.sh && \
+RUN chmod 755 /etc/profile.d/mise.sh /usr/local/bin/rm /usr/local/bin/as-agent /usr/local/bin/entrypoint.sh /usr/local/bin/traffic-monitor.sh && \
     echo '[ -f /etc/profile.d/mise.sh ] && . /etc/profile.d/mise.sh' >> /etc/bash.bashrc
 
 # --- Dockerfile.<distro>.append is inserted here ---
