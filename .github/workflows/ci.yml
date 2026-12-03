@@ -1,7 +1,8 @@
 name: CI
 
-# GitHub's macOS runners are VMs and cannot start Apple containers, so CI runs only the
-# host-only checks. Container behaviour is tested on a real Mac with `make e2e`.
+# GitHub's macOS runners are VMs and cannot start Apple containers, so macOS CI runs only the
+# host-only checks (real Apple container behaviour is tested on a Mac with `make e2e`).
+# Ubuntu runners run both host-only checks and real `make e2e-linux` against Docker & Podman.
 on:
   push:
     branches: [main]
@@ -24,3 +25,66 @@ jobs:
 
       - name: Mutants (tests must fail when the code is broken)
         run: make mutants
+
+  linux-host-tests:
+    name: Lint, host-only tests, unit mutants (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+
+      - name: Lint
+        run: make lint
+
+      - name: Host-only tests
+        run: make test
+
+      - name: Mutants (tests must fail when the code is broken)
+        run: make mutants
+
+  linux-e2e:
+    name: Linux E2E (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [docker, podman]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install dependencies
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          sudo apt-get update
+          pkgs="zsh"
+          if [ "$ENGINE" = podman ]; then
+            pkgs="$pkgs podman"
+          fi
+          sudo apt-get install -y --no-install-recommends $pkgs
+          if [ "$ENGINE" = podman ]; then
+            if ! grep -q "^${USER}:" /etc/subuid 2>/dev/null; then
+              sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
+              podman system migrate
+            fi
+            podman info
+          else
+            docker info
+          fi
+
+      - name: Run Linux E2E (${{ matrix.engine }})
+        env:
+          AGENT_SHADOW_ENGINE: ${{ matrix.engine }}
+        run: make e2e-linux
+
+      - name: Upload E2E logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs-${{ matrix.engine }}
+          path: tests/tmp/e2e-*.log
+          if-no-files-found: ignore

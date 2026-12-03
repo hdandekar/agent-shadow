@@ -1,6 +1,6 @@
 # Testing agent-shadow end-to-end (Mac & Linux)
 
-The real end-to-end suite lives in [tests/e2e_test.zsh](file:///home/hd.guest/regressq_workspace/homebrew-agent-shadow/tests/e2e_test.zsh) ([tests/mac_e2e_test.zsh](file:///home/hd.guest/regressq_workspace/homebrew-agent-shadow/tests/mac_e2e_test.zsh) wraps it for macOS). The checks cover what agent-shadow decides (the flags it passes, the files it writes, what it refuses, which containers it touches) against a real container engine (Apple `container` on macOS, or `podman` / `docker` on Linux). The host-only `make test` and `make mutants` run in CI and aren't covered here.
+The real end-to-end suite lives in [tests/e2e_test.zsh](../tests/e2e_test.zsh) ([tests/mac_e2e_test.zsh](../tests/mac_e2e_test.zsh) wraps it for macOS). The checks cover what agent-shadow decides (the flags it passes, the files it writes, what it refuses, which containers it touches) against a real container engine (Apple `container` on macOS, or `podman` / `docker` on Linux). Host-only `make test` and `make mutants` run in CI on macOS and Linux, and `make e2e-linux` (Docker and Podman) runs in CI on Ubuntu; Apple `container` tests (`make e2e`) only run on a real Mac.
 
 ## Before you start
 
