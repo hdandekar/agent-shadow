@@ -273,12 +273,15 @@ _egress_ensure_proxy() {
   local i listening=0
   for i in {1..20}; do
     if _eng exec "$pname" sh -c \
-        "awk 'NR>1 && \$4==\"0A\" {print \$2}' /proc/net/tcp | grep -qi ':${PROXY_PORT_HEX}\$'" 2>/dev/null; then
+        "awk 'NR>1 && \$4==\"0A\" {print \$2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -qi ':${PROXY_PORT_HEX}\$'" 2>/dev/null; then
       listening=1; break
     fi
     sleep 1
   done
-  (( listening )) || _die "Egress proxy '${pname}' did not start listening on :${PROXY_PORT}.\n  Inspect: ${AGENT_ENGINE} logs ${pname}"
+  if (( ! listening )); then
+    local plogs; plogs="$(_eng logs "$pname" 2>&1 | tail -n 15 || true)"
+    _die "Egress proxy '${pname}' did not start listening on :${PROXY_PORT}.\n${plogs:+  Proxy logs:\n${plogs}\n}  Inspect: ${AGENT_ENGINE} logs ${pname}"
+  fi
 
   # The proxy's address on the internal network
   REPLY_PROXY_IP=""

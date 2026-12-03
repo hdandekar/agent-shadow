@@ -25,12 +25,15 @@ if [ "$want_uid" -gt 0 ] 2>/dev/null && [ "$want_gid" -gt 0 ] 2>/dev/null; then
   fi
 fi
 
-# Migrate / make writable persistent home and writable mise-store volumes (new volumes start root-owned)
-if [ -d /home/agent ] && [ "$(stat -c '%u' /home/agent 2>/dev/null || echo 0)" != "$agent_uid" ]; then
+# Migrate / make writable persistent home, writable mise-store, and /tmp/mise
+if [ -d /home/agent ] && [ "$(stat -c '%u:%g' /home/agent 2>/dev/null || echo 0:0)" != "${agent_uid}:${agent_gid}" ]; then
   chown -R "${agent_uid}:${agent_gid}" /home/agent 2>/dev/null || true
 fi
-if [ -w /opt/mise ] && [ "$(stat -c '%u' /opt/mise 2>/dev/null || echo 0)" != "$agent_uid" ]; then
+if [ -w /opt/mise ] && [ "$(stat -c '%u:%g' /opt/mise 2>/dev/null || echo 0:0)" != "${agent_uid}:${agent_gid}" ]; then
   chown -R "${agent_uid}:${agent_gid}" /opt/mise 2>/dev/null || true
+fi
+if [ -d /tmp/mise ] && [ "$(stat -c '%u:%g' /tmp/mise 2>/dev/null || echo 0:0)" != "${agent_uid}:${agent_gid}" ]; then
+  chown -R "${agent_uid}:${agent_gid}" /tmp/mise 2>/dev/null || true
 fi
 
 if [ "${AGENT_SHADOW_NO_TRAFFIC:-}" != "1" ]; then

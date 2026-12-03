@@ -54,7 +54,8 @@ RUN arch="$(uname -m)" && \
     cp -f /usr/local/bin/mise /opt/mise/bin/mise && \
     ln -sf /usr/local/bin/mise /home/agent/.local/bin/mise && \
     chown -R agent:agent /opt/mise /home/agent && \
-    su -s /bin/sh agent -c "mise --version && mise settings set experimental true"
+    su -s /bin/sh agent -c "mise --version && mise settings set experimental true" && \
+    rm -rf /tmp/mise
 
 COPY profile.sh /etc/profile.d/mise.sh
 COPY rm-guard.sh /usr/local/bin/rm
