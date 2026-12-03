@@ -18,11 +18,11 @@ cmd_init() {
   _heading "agent-shadow init (distro=${distro})"
   _ensure_container_system
 
-  command container volume create "$vol" >/dev/null 2>&1 || true
+  _eng volume create "$vol" >/dev/null 2>&1 || true
   _ok "Toolchain volume '${vol}' ready."
   local -a net_args=()
   [[ -n "$custom_subnet" ]] && net_args+=(--subnet "$custom_subnet")
-  command container network create "${net_args[@]}" shadow-net >/dev/null 2>&1 || true
+  _eng network create "${net_args[@]}" shadow-net >/dev/null 2>&1 || true
   _ok "Shared network 'shadow-net' ready."
 
   _image_ensure proxy "$PROXY_IMAGE" "$force"   # egress proxy for --isolated workspaces

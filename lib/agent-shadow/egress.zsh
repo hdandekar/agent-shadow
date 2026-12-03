@@ -76,16 +76,8 @@ _ip_in_cidr() {
 }
 
 # ---------------------------------------------------------------------------
-# Network inspection
+# Network inspection (engine-specific implementations live in engine.zsh)
 # ---------------------------------------------------------------------------
-_net_subnet() {
-  command container network inspect "$1" 2>/dev/null | grep -m1 '"ipv4Subnet"' | cut -d'"' -f4
-}
-
-# Addresses of a running container ("ip,ip"), empty if not running / none listed.
-_container_ips() {
-  _container_addrs | awk -v n="$1" '$1 == n { print $2; exit }'
-}
 
 # Networks a running container is attached to, matched by subnet (one per line).
 _container_networks() {
@@ -145,25 +137,20 @@ _require_same_network() {
   _die "Container '${cname}' is already running, but on a different network than requested.\n  Requested: ${net}\n  Running on: ${${(j:, :)${(f)have}}:-unknown (no address listed)}\n  Reusing it would give this session that network's access, so nothing was started.\n  ${fix}\n  (Volumes, files and egress approvals are kept.)"
 }
 
-_net_is_internal() {
-  command container network inspect "$1" 2>/dev/null | grep '"mode"[[:space:]]*:[[:space:]]*"hostOnly"' >/dev/null
-}
-
 # Returns 0 if the isolated network blocks direct internet; warns and returns 1 otherwise.
 _egress_check_internal() {
   local net="$1" slug="$2"
   # `run --isolated` on a workspace registered without it: create the host-only network now
-  if ! command container network inspect "$net" &>/dev/null || \
-     [[ -z "$(command container network inspect "$net" 2>/dev/null | grep '"id"')" ]]; then
+  if ! _net_exists "$net"; then
     _info "Creating host-only network '${net}'…"
-    command container network create --internal "$net" >/dev/null 2>&1 || \
+    _eng network create --internal "$net" >/dev/null 2>&1 || \
       _die "Failed to create isolated network '${net}'."
     return 0
   fi
   _net_is_internal "$net" && return 0
   _warn "Network '${net}' has direct internet access (created before egress control)."
   _warn "  Outbound approval is OFF for this session. To enable it, stop this workspace and recreate the network:"
-  _warn "    agent-shadow stop ${slug} && container network delete ${net} && agent-shadow register --isolated <dir>"
+  _warn "    agent-shadow stop ${slug} && ${AGENT_ENGINE} network rm ${net} && agent-shadow register --isolated <dir>"
   return 1
 }
 
@@ -203,10 +190,6 @@ _allowlist_match() {
   h="${h%:<->}"
   for re in "$@"; do [[ "$h" =~ $re ]] && return 0; done
   return 1
-}
-
-_net_gateway() {
-  command container network inspect "$1" 2>/dev/null | grep -m1 '"ipv4Gateway"' | cut -d'"' -f4
 }
 
 _egress_render() {
@@ -259,7 +242,7 @@ _egress_proxy_running() {
 _egress_reload() {
   local slug="$1" pname; pname="$(_egress_proxy_name "$slug")"
   _egress_proxy_running "$slug" || return 0
-  command container exec "$pname" kill -USR1 1 >/dev/null 2>&1 || true
+  _eng exec "$pname" kill -USR1 1 >/dev/null 2>&1 || true
 }
 
 # Ensure the proxy for <slug> runs on <net>. Sets REPLY_PROXY_IP, REPLY_EGRESS_CIDR, REPLY_EGRESS_ENV.
@@ -273,16 +256,6 @@ _egress_ensure_proxy() {
   [[ -n "$cidr" ]] || _die "Could not read the subnet of network '${net}'."
   _egress_render "$slug" "$cidr"
 
-  local -a proxy_args=(
-    --detach
-    --name "$pname"
-    --network shadow-net
-    --network "$net"
-    --volume "${dir}:/cfg:ro"
-    --cpus 1
-    --memory 512m
-  )
-
   _image_exists "$PROXY_IMAGE" || _die "Egress proxy image '${PROXY_IMAGE}' not found.\n  Run 'agent-shadow init' to build it."
   _image_warn_if_stale proxy "$PROXY_IMAGE"
 
@@ -290,28 +263,28 @@ _egress_ensure_proxy() {
     _egress_reload "$slug"
   else
     _info "Starting egress proxy '${pname}'…"
-    command container network create shadow-net >/dev/null 2>&1 || true
-    command container rm -f "$pname" >/dev/null 2>&1 || true
-    command container run "${proxy_args[@]}" "$PROXY_IMAGE" >/dev/null || \
+    _eng network create shadow-net >/dev/null 2>&1 || true
+    _eng_rm -f "$pname"
+    _eng_proxy_start "$pname" "$net" "$dir" || \
       _die "Failed to start egress proxy '${pname}'."
   fi
 
   # Wait until tinyproxy is listening
   local i listening=0
   for i in {1..20}; do
-    if command container exec "$pname" sh -c \
+    if _eng exec "$pname" sh -c \
         "awk 'NR>1 && \$4==\"0A\" {print \$2}' /proc/net/tcp | grep -qi ':${PROXY_PORT_HEX}\$'" 2>/dev/null; then
       listening=1; break
     fi
     sleep 1
   done
-  (( listening )) || _die "Egress proxy '${pname}' did not start listening on :${PROXY_PORT}.\n  Inspect: container logs ${pname}"
+  (( listening )) || _die "Egress proxy '${pname}' did not start listening on :${PROXY_PORT}.\n  Inspect: ${AGENT_ENGINE} logs ${pname}"
 
   # The proxy's address on the internal network
   REPLY_PROXY_IP=""
   local ips ip
   for i in {1..10}; do
-    ips="$(command container exec "$pname" hostname -I 2>/dev/null || true)"
+    ips="$(_eng exec "$pname" hostname -I 2>/dev/null || true)"
     for ip in ${=ips}; do
       if _ip_in_cidr "$ip" "$cidr"; then REPLY_PROXY_IP="$ip"; break; fi
     done
@@ -338,8 +311,13 @@ _egress_stop_proxy_if_idle() {
   if _container_names | grep -E "^agent-(.+-)?${slug}\$" >/dev/null; then
     return 0
   fi
-  command container stop "$pname" >/dev/null 2>&1 || true
-  command container rm "$pname" >/dev/null 2>&1 || true
+  _egress_stop_proxy "$pname" "$slug"
+}
+
+_egress_stop_proxy() {
+  local pname="$1" slug="$2"
+  _eng_stop "$pname"
+  _eng_rm "$pname"
   _info "Egress proxy '${pname}' stopped."
 }
 
@@ -373,10 +351,25 @@ _egress_ask() {
     allow) return 0 ;;
     deny)  return 1 ;;
   esac
-  command -v osascript &>/dev/null || return 1
-  local r
-  r="$(osascript -e "display dialog \"Agent in workspace '${slug}' wants to reach:\n\n${host}\n\nAllow for this workspace?\" with title \"agent-shadow\" buttons {\"Deny\", \"Allow\"} default button \"Deny\" giving up after ${EGRESS_DIALOG_TIMEOUT} with icon caution" 2>/dev/null)" || return 1
-  [[ "$r" == *"button returned:Allow"* && "$r" != *"gave up:true"* ]]
+  if command -v osascript &>/dev/null; then
+    local r
+    r="$(osascript -e "display dialog \"Agent in workspace '${slug}' wants to reach:\n\n${host}\n\nAllow for this workspace?\" with title \"agent-shadow\" buttons {\"Deny\", \"Allow\"} default button \"Deny\" giving up after ${EGRESS_DIALOG_TIMEOUT} with icon caution" 2>/dev/null)" || return 1
+    [[ "$r" == *"button returned:Allow"* && "$r" != *"gave up:true"* ]]
+    return $?
+  fi
+  if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    local prompt="Agent in workspace '${slug}' wants to reach:\n\n${host}\n\nAllow for this workspace?"
+    if command -v zenity &>/dev/null; then
+      timeout "$EGRESS_DIALOG_TIMEOUT" zenity --question --title="agent-shadow" --text="$prompt" \
+        --ok-label="Allow" --cancel-label="Deny" 2>/dev/null
+      return $?
+    elif command -v kdialog &>/dev/null; then
+      timeout "$EGRESS_DIALOG_TIMEOUT" kdialog --title "agent-shadow" --yesno "$prompt" \
+        --yes-label "Allow" --no-label "Deny" 2>/dev/null
+      return $?
+    fi
+  fi
+  return 1
 }
 
 # tinyproxy: NOTICE ... Proxying refused on filtered domain "www.wikipedia.org"
@@ -430,10 +423,10 @@ _egress_watch() {
   local slug="$1" pname; pname="$(_egress_proxy_name "$slug")"
   local out seen=0 total failures=0 i
   local -a lines
-  out="$(command container logs "$pname" 2>/dev/null || true)"
+  out="$(_eng logs "$pname" 2>/dev/null || true)"
   [[ -n "$out" ]] && seen=${#${(@f)out}}           # only react to lines after start
   while true; do
-    if out="$(command container logs "$pname" 2>/dev/null)"; then
+    if out="$(_eng logs "$pname" 2>/dev/null)"; then
       failures=0
       lines=("${(@f)out}")
       [[ -z "$out" ]] && lines=()
@@ -464,7 +457,7 @@ _egress_session_run() {
   # (the proxy may be shared with a background container).
   local pname; pname="$(_egress_proxy_name "$slug")"
   local start_lines=0 plog
-  plog="$(command container logs "$pname" 2>/dev/null || true)"
+  plog="$(_eng logs "$pname" 2>/dev/null || true)"
   [[ -n "$plog" ]] && start_lines=${#${(@f)plog}}
   exec 3>&2                                     # live progress goes to the terminal
   _egress_watch "$slug" >> "$log" 2>&1 &
@@ -488,7 +481,7 @@ _egress_session_run() {
   local -A handled=()
   local h l
   for h in "${approved[@]}" "${denied[@]}"; do [[ -n "$h" ]] && handled[$h]=1; done
-  plog="$(command container logs "$pname" 2>/dev/null || true)"
+  plog="$(_eng logs "$pname" 2>/dev/null || true)"
   if [[ -n "$plog" ]]; then
     local -a plines=("${(@f)plog}")
     for l in "${(@)plines[start_lines+1,-1]}"; do

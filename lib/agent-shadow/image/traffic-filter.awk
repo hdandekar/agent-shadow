@@ -24,6 +24,15 @@ function record(type, target,   ts, cmd) {
   }
   next
 }
+/\.53 > / && / (A|AAAA|CNAME) / {
+  for (i = 2; i < NF; i++) {
+    if ($i == "A" || $i == "AAAA" || $i == "CNAME") {
+      name = $(i - 1); sub(/\.$/, "", name)
+      if (name ~ /^[A-Za-z0-9.-]+$/ && name != "localhost" && name !~ /\.(internal|local)$/) record("DNS", name)
+    }
+  }
+  next
+}
 / > / && /Flags \[S\]/ {
   for (i = 1; i < NF; i++) {
     if ($i == ">") {

@@ -23,8 +23,9 @@ if [[ "${1:-}" == (--uninstall|uninstall) ]]; then
   _err "Uninstall moved into the command itself: agent-shadow uninstall [--purge]"
   exit 1
 fi
-if [[ "$(uname -s)" != "Darwin" ]]; then
-  _err "agent-shadow runs only on macOS 26+ with Apple's 'container' (detected: $(uname -s))."
+host_os="$(uname -s)"
+if [[ "$host_os" != (Darwin|Linux) ]]; then
+  _err "agent-shadow runs on macOS 26+ (Apple 'container') and Linux (Podman or Docker) (detected: ${host_os})."
   exit 1
 fi
 
@@ -55,11 +56,22 @@ if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
   print -r -- "    export PATH=\"${BIN_DIR}:\$PATH\""
 fi
 
-# Installing Apple's container (and its guest kernel) is Apple's job, not ours
-if command -v container &>/dev/null; then
-  container system status &>/dev/null || container system start || true
+if [[ "$host_os" == "Darwin" ]]; then
+  # Installing Apple's container (and its guest kernel) is Apple's job, not ours
+  if command -v container &>/dev/null; then
+    container system status &>/dev/null || container system start || true
+  else
+    _warn "Apple 'container' CLI is required: brew install container (or https://github.com/apple/container/releases),"
+    _warn "  then: container system start"
+  fi
 else
-  _warn "Apple 'container' CLI is required: brew install container (or https://github.com/apple/container/releases),"
-  _warn "  then: container system start"
+  if command -v podman &>/dev/null; then
+    _ok "Detected container engine: podman"
+  elif command -v docker &>/dev/null; then
+    _ok "Detected container engine: docker"
+  else
+    _warn "A container engine (Podman recommended, or Docker) is required on Linux."
+    _warn "  Install Podman (e.g. 'sudo apt-get install -y podman') or Docker before running 'agent-shadow init'."
+  fi
 fi
 _info "Next: agent-shadow init"

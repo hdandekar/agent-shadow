@@ -60,10 +60,11 @@ typeset -gA BASE_IMAGE_SHA=(
   ubuntu26 "sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
 )
 
-# mise release installed in the base image, and the SHA-256 of its linux-arm64 binary
-# (Apple container runs arm64 Linux only). Recorded from the release's SHASUMS256.txt.
+# mise release installed in the base image, and SHA-256 checksums of its Linux binaries.
+# Recorded from the release's SHASUMS256.txt.
 MISE_VERSION="2026.11.10"
 MISE_SHA256_LINUX_ARM64="86ef275d541c5243cd20b1c0fcd16810e5f3601113d8db09278d0608617a3833"
+MISE_SHA256_LINUX_X64="b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9"
 
 # Shared toolchain volume. AGENT_SHADOW_MISE_VOLUME selects another one (the Mac test
 # suite uses its own, so it never changes your real toolchains).
@@ -101,64 +102,8 @@ _reject_isolated_custom_network() {
   fi
 }
 
-# ---------------------------------------------------------------------------
-# `container` command helpers
-# ---------------------------------------------------------------------------
-# Names of running containers, one per line (pass -a to include stopped ones).
-# Apple `container` 1.x has no Go-template --format; its table's first column (ID)
-# is the name given with --name.
-_container_names() {
-  command container ls "$@" 2>/dev/null | awk 'NR == 1 && $1 ~ /^[A-Z]+$/ { next } NF { print $1 }'
-}
-
-# "<name> <ip>[,<ip>…]" per running container, IPv4 masks stripped (empty if none).
-# Reads the IP column of `container ls` by pattern (not by header name or position).
-# Collects EVERY address on the row, however the runtime separates them ("a,b", "a, b",
-# "a b"): the network checks must see all of a dual-homed container's addresses.
-# IPv6 addresses are kept too, so checks that only understand IPv4 fail closed on them.
-_container_addrs() {
-  command container ls 2>/dev/null | awk '
-    NR == 1 && $1 ~ /^[A-Z]+$/ { next }
-    NF {
-      addrs = ""
-      for (i = 2; i <= NF; i++) {
-        n = split($i, part, ",")
-        for (j = 1; j <= n; j++) {
-          a = part[j]
-          if (a == "") continue
-          v4 = (a ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/)
-          # IPv6 has "::" or 8 groups (7 colons); a time like 15:03:29 has neither.
-          v6 = 0
-          if (a ~ /^[0-9a-fA-F:]+(\/[0-9]+)?$/) { t = a; c = gsub(/:/, ":", t); v6 = (a ~ /::/ || c == 7) }
-          if (!v4 && !v6) continue
-          sub(/\/[0-9]+$/, "", a)
-          addrs = addrs (addrs == "" ? "" : ",") a
-        }
-      }
-      print $1, addrs
-    }'
-}
-
-# Network names, one per line (Apple container 1.x table, first column).
-_network_names() {
-  command container network ls 2>/dev/null | awk 'NR == 1 && $1 ~ /^[A-Z]+$/ { next } NF { print $1 }'
-}
-
-_run() {
-  command container "$@"
-}
-
-# ---------------------------------------------------------------------------
-# Ensure Apple container's service is running. Its guest kernel is Apple's business:
-# `container system start` offers to install the recommended one when none is set.
-# ---------------------------------------------------------------------------
-_ensure_container_system() {
-  command -v container &>/dev/null || return 0
-  if ! command container system status &>/dev/null; then
-    _info "Starting container system service (container system start)…"
-    command container system start || true
-  fi
-}
+# Load engine abstraction (supports sourcing helpers.zsh standalone in tests)
+source "${${(%):-%x}:A:h}/engine.zsh"
 
 # ---------------------------------------------------------------------------
 # Slugify: basename → lowercase, non-alnum runs → '-', trim dashes

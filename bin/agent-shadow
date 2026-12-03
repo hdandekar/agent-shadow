@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/usr/bin/env zsh
 # agent-shadow — Sandboxed Host-Agnostic Distros, Orchestrated Workspaces
 # Easy to wash, coding agents do run safely in an isolated shadow workspace.
 #
@@ -18,6 +18,7 @@ _LIB_DIR="${_SCRIPT_DIR}/../lib/agent-shadow"
 # Source libraries in dependency order
 # ---------------------------------------------------------------------------
 source "${_LIB_DIR}/helpers.zsh"
+source "${_LIB_DIR}/engine.zsh"
 source "${_LIB_DIR}/image.zsh"
 source "${_LIB_DIR}/integrity.zsh"
 source "${_LIB_DIR}/egress.zsh"
@@ -63,7 +64,7 @@ COMMANDS
   traffic     [dir] [opts]                 Audit outbound network calls (opts: --all, --follow, --clear)
   egress      [dir] <sub>                  Outbound approval for --isolated workspaces (list | allow <host> | revoke <host> | watch)
   git         <git-args...>                Run host git with repo hooks, editor, pager… pinned (not a security boundary)
-  doctor                                   Health check (macOS, container CLI, volumes)
+  doctor                                   Health check (host OS, container engine, images, volumes)
   uninstall   [--purge] [--yes]            Remove workspaces' containers/volumes and config (--purge: images, toolchains too)
   version                                  Print version
   help                                     Show this help

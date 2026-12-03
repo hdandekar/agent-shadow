@@ -22,13 +22,16 @@ trap 'rm -rf "$T"' EXIT
 export XDG_CONFIG_HOME="${T}/config"
 mkdir -p "$XDG_CONFIG_HOME"
 
-# SAFETY: an inert `container` first on PATH (accepts everything, lists nothing). register,
-# unregister and egress call `container`; this makes sure nothing here reaches the real CLI.
+# SAFETY: inert stubs for container/podman/docker first on PATH (accept everything, list nothing).
+# Keeps host-only tests safely isolated from any real container runtime on macOS or Linux.
 SAFE_BIN="${T}/safe-bin"
 mkdir -p "$SAFE_BIN"
-printf '#!/bin/sh\necho "$*" >> "%s/calls.log"\nexit 0\n' "$SAFE_BIN" > "${SAFE_BIN}/container"
-chmod +x "${SAFE_BIN}/container"
+for eng in container podman docker; do
+  printf '#!/bin/sh\necho "$*" >> "%s/calls.log"\nexit 0\n' "$SAFE_BIN" > "${SAFE_BIN}/${eng}"
+  chmod +x "${SAFE_BIN}/${eng}"
+done
 export PATH="${SAFE_BIN}:${PATH}"
+export AGENT_SHADOW_ENGINE=container
 
 _pass() { TEST_COUNT=$(( TEST_COUNT + 1 )); PASS_COUNT=$(( PASS_COUNT + 1 )); print -P "%F{green}  ✓ [PASS]%f $1"; }
 _fail() { TEST_COUNT=$(( TEST_COUNT + 1 )); FAIL_COUNT=$(( FAIL_COUNT + 1 )); print -P "%F{red}  ✗ [FAIL]%f $1"; }
@@ -50,6 +53,8 @@ print -P "\n%B%F{blue}  agent-shadow host-only unit tests%f%b"
 
 section "Safety"
 assert_equal "tests use the inert container stub, not the real CLI" "${SAFE_BIN}/container" "$(command -v container)"
+assert_equal "tests use the inert podman stub, not the real CLI" "${SAFE_BIN}/podman" "$(command -v podman)"
+assert_equal "tests use the inert docker stub, not the real CLI" "${SAFE_BIN}/docker" "$(command -v docker)"
 
 
 section "Version and installer"
@@ -86,6 +91,14 @@ out="$(cd "${T}/piped/cwd" && PATH="${STUB}:${PATH}" HOME="${T}/piped/home" XDG_
 assert_equal "piped install refuses (no file, so no checkout to trust)" "1" "$rc"
 assert_contains "piped install points to Homebrew" "brew install agent-shadow" "$out"
 assert_equal "piped install installed nothing" "absent" "$([[ -e "${T}/piped/data/agent-shadow" ]] && print present || print absent)"
+
+# Linux installer support (podman/docker)
+printf '#!/bin/sh\n[ "$1" = -s ] && { echo Linux; exit 0; }\nexec /usr/bin/uname "$@"\n' > "${STUB}/uname"
+LD_LIN="${T}/local-linux"; mkdir -p "$LD_LIN"
+out="$(cd "$LD_LIN" && PATH="${STUB}:${PATH}" HOME="${LD_LIN}/home" XDG_CONFIG_HOME="${LD_LIN}/config" \
+  XDG_DATA_HOME="${LD_LIN}/data" XDG_BIN_HOME="${LD_LIN}/bin" zsh "${CO}/install.sh" 2>&1)" && rc=0 || rc=$?
+assert_equal "./install.sh installs on Linux too" "0" "$rc"
+assert_contains "Linux install detects podman or docker" "Detected container engine:" "$out"
 
 # ---------------------------------------------------------------------------
 section "Help and completion list every command"
@@ -305,6 +318,9 @@ assert_equal "a restarted monitor does not repeat logged destinations" "4" "$(wc
 # tcpdump keeps its pipe open for the whole session: a line must be recorded while it is still open
 # (mawk otherwise holds it in its read buffer, and it is lost when the container stops)
 : > "$TL"
+print -r -- '    127.0.0.11.53 > 127.0.0.1.33096: 33274 2/0/1 docker-dns.example. A 1.2.3.4, docker-dns.example. AAAA ::1 (72)' | mon
+assert_equal "records DNS answers from Docker embedded DNS (127.0.0.11)" $'DNS\tdocker-dns.example' "$(cut -f2,3 "$TL")"
+: > "$TL"
 { print -r -- '12:20:51.958936 eth0  Out IP 192.168.64.89.43191 > 192.168.64.1.53: 41717+ A? live.example. (23)'; sleep 3; } | mon &
 sleep 1.5
 assert_equal "a connection is recorded while tcpdump is still running (not only when it stops)" $'DNS\tlive.example' "$(cut -f2,3 "$TL")"
@@ -363,6 +379,47 @@ assert_equal "_default_distro_from_images picks single built distro when default
   "$(im '_image_exists() { [[ "$1" == agent-base:ubuntu26 ]]; }; _default_distro_from_images')"
 assert_equal "_default_distro_from_images keeps DEFAULT_DISTRO when multiple are built" "ubuntu24" \
   "$(im '_image_exists() { true; }; _default_distro_from_images')"
+: > "${T}/bcalls"
+out="$(im '
+  _image_exists() { return 1; }
+  _eng() {
+    local c=0
+    [[ -s "'"${T}/bcalls"'" ]] && c="$(<"'"${T}/bcalls"'")"
+    c=$(( c + 1 ))
+    print -r -- "$c" > "'"${T}/bcalls"'"
+    if (( c == 1 )); then
+      print -u2 -r -- "Error: unknown: \"open /tmp/123: read-only file system\""
+      return 1
+    fi
+    print -u2 -r -- "build-retried"
+    return 0
+  }
+  _image_ensure proxy agent-proxy:latest 1
+')"
+assert_contains "init resets Apple container builder and retries on read-only builder error" "build-retried" "$out"
+
+section "Container engine abstraction (Linux podman & docker)"
+# ---------------------------------------------------------------------------
+eng() { zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; eval "$2"' x "$LIB" "$1" 2>&1; }
+assert_equal "AGENT_SHADOW_ENGINE selects podman or docker explicitly" "podman docker" \
+  "$(AGENT_SHADOW_ENGINE=podman eng 'print -r -- "$AGENT_ENGINE"') $(AGENT_SHADOW_ENGINE=docker eng 'print -r -- "$AGENT_ENGINE"')"
+assert_equal "unsupported AGENT_SHADOW_ENGINE is rejected" "1" \
+  "$(rc_of env AGENT_SHADOW_ENGINE=bogus zsh -c 'source "$1/helpers.zsh"' x "$LIB")"
+assert_contains "Containerfile pins x86_64/amd64 mise alongside arm64" "MISE_SHA256_X64" "$(cat "${CTX}/Containerfile")"
+assert_contains "podman session args pass --userns=keep-id:uid=1000,gid=1000 --user 0:0 --cap-add=NET_RAW for non-root host user" "--userns=keep-id:uid=1000,gid=1000 --user 0:0 --cap-add=NET_RAW" \
+  "$(AGENT_SHADOW_ENGINE=podman eng 'id() { print 1001; }; _eng_session_args; print -r -- "${reply[*]}"')"
+assert_contains "docker session args pass AGENT_HOST_UID for non-root host user" "AGENT_HOST_UID=1001" \
+  "$(AGENT_SHADOW_ENGINE=docker eng 'id() { print 1001; }; _eng_session_args; print -r -- "${reply[*]}"')"
+out="$(AGENT_SHADOW_ENGINE=docker eng '
+  PROXY_IMAGE=agent-proxy:latest
+  _eng() { print -u2 -r -- "docker $*"; }
+  _eng_proxy_start shadow-proxy-demo shadow-demo-net /tmp/cfg
+')"
+assert_contains "docker proxy uses create on shadow-net first" "docker create --network shadow-net" "$out"
+assert_contains "docker proxy connects second network via network connect" "docker network connect shadow-demo-net shadow-proxy-demo" "$out"
+assert_contains "docker proxy starts after connecting both networks" "docker start shadow-proxy-demo" "$out"
+assert_equal "docker _container_ips filters out 'invalid IP' and keeps real IPs" "172.19.0.2" \
+  "$(AGENT_SHADOW_ENGINE=docker eng '_eng() { printf "172.19.0.2\ninvalid IP\n"; }; _container_ips demo')"
 
 print -P "\n%B  Unit results: ${PASS_COUNT} passed, ${FAIL_COUNT} failed (total ${TEST_COUNT})%b\n"
 (( FAIL_COUNT == 0 ))

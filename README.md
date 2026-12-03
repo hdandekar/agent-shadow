@@ -7,8 +7,8 @@
 > **S**andboxed **H**ost-**A**gnostic **D**istros, **O**rchestrated **W**orkspaces  
 > *Easy to **wash**: coding agents **do** their work in an isolated **shadow** workspace.*
 
-Run AI coding agents (`claude`, `codex`, `agy`, `opencode`, or a plain `bash` shell) on your Mac without giving
-them your Mac. Each session is a small Linux VM (Apple `container`, macOS 26+) that sees **one project folder**,
+Run AI coding agents (`claude`, `codex`, `agy`, `opencode`, or a plain `bash` shell) on macOS or Linux without giving
+them your host. Each session runs in an isolated container (Apple `container` micro-VM on macOS 26+, rootless Podman or Docker on Linux) as a non-root `agent` user and sees **one project folder**,
 not your home folder, SSH keys, Keychain or other projects.
 
 ```bash
@@ -35,7 +35,7 @@ The details and the reasons are in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Install
 
-Needs macOS 26 (Tahoe) or later and [Homebrew](https://brew.sh). Homebrew also installs Apple's `container` if you don't have it.
+**macOS 26 (Tahoe) or later** (via [Homebrew](https://brew.sh), which also installs Apple's `container`):
 
 ```bash
 brew tap hdandekar/agent-shadow https://github.com/hdandekar/agent-shadow
@@ -44,7 +44,17 @@ brew install agent-shadow
 ```
 
 Upgrade with `brew upgrade agent-shadow`. agent-shadow is not in homebrew-core: this repository is the tap,
-which is why `brew tap` needs the URL. What is downloaded and how it is checked:
+which is why `brew tap` needs the URL.
+
+**Linux (`arm64` / `x86_64`)** with `zsh` and **Podman** (recommended, rootless) or **Docker**:
+
+```bash
+git clone https://github.com/hdandekar/agent-shadow.git
+cd agent-shadow
+./install.sh
+```
+
+If both `podman` and `docker` are installed on Linux, `agent-shadow` prefers `podman` (override with `AGENT_SHADOW_ENGINE=docker` or `podman`). What is downloaded and how it is checked:
 [docs/SECURITY.md §8](docs/SECURITY.md#8-where-agent-shadow-and-its-images-come-from).
 
 ## First session (about 10 minutes, mostly downloads)
@@ -187,8 +197,7 @@ agent-shadow traffic --follow   # live
 agent-shadow traffic --clear
 ```
 
-It uses the same allowlist as `--isolated`. The record is kept inside the container, where root can edit it,
-so it is for review, not protection. To block traffic, use `--isolated`.
+It uses the same allowlist as `--isolated`. The record is kept in the container's persistent `/home/agent/.traffic.log` for review (written by the root monitor and marked append-only where supported, though not a hard security boundary). To block traffic, use `--isolated`.
 
 ### Toolchains
 
@@ -296,7 +305,7 @@ at once.
 | `traffic [dir] [--all] [--follow] [--clear]` | Recorded DNS lookups and connections |
 | `egress [dir] list \| allow <host> \| revoke <host> \| watch` | Approvals for `--isolated` projects |
 | `git <args…>` | Host git with repository hooks and helpers pinned |
-| `doctor` | Check macOS, `container`, images, volumes and projects |
+| `doctor` | Check host OS, container engine (`container`/`podman`/`docker`), images, volumes and projects |
 | `uninstall [--purge] [--yes]` | Remove agent-shadow's containers, volumes and config |
 
 Options for `run` and `start` (before the program name):
@@ -312,12 +321,13 @@ Options for `run` and `start` (before the program name):
 ./install.sh       # install this checkout as ~/.local/bin/agent-shadow (run again after changes)
 make lint test     # syntax check and host-only tests (also in CI)
 make mutants       # deliberately broken copies the tests must catch
-make e2e           # on a Mac: real containers; cleans up after itself
+make e2e           # on a Mac (Apple container): real containers; cleans up after itself
+make e2e-linux     # on Linux (AGENT_SHADOW_ENGINE=podman|docker): real containers; cleans up after itself
 ```
 
-[docs/TESTING.md](docs/TESTING.md) covers the Mac suites and how to report results, and
+[docs/TESTING.md](docs/TESTING.md) covers the real E2E suites and how to report results, and
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) explains how it works. [ROADMAP.md](ROADMAP.md) lists what's next.
-Pull requests are welcome. Run `make lint test mutants`, and `make e2e` on a Mac for anything that touches containers.
+Pull requests are welcome. Run `make lint test mutants`, plus `make e2e` (Mac) or `make e2e-linux` (Linux) for anything that touches containers.
 
-Built on [Apple container](https://github.com/apple/container) and [mise](https://github.com/jdx/mise).
+Built on [Apple container](https://github.com/apple/container), [Podman](https://podman.io) / [Docker](https://www.docker.com), and [mise](https://github.com/jdx/mise).
 MIT License, see [LICENSE](LICENSE).

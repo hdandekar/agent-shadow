@@ -39,8 +39,8 @@ cmd_stop() {
 
     for c in "${cnames[@]}"; do
       _info "Stopping ${c}…"
-      command container stop "$c" >/dev/null 2>&1 || true
-      command container rm "$c" >/dev/null 2>&1 || true
+      _eng_stop "$c"
+      _eng_rm "$c"
       _ok "Stopped and removed ${c}."
     done
 
@@ -69,14 +69,14 @@ cmd_stop() {
 
   if [[ -z "$is_running" ]]; then
     _info "Workspace container '${cname}' is not currently running."
-    command container rm "$cname" >/dev/null 2>&1 || true
+    _eng_rm "$cname"
     _integrity_check_saved "$slug" "$workspace_root"
     _egress_stop_proxy_if_idle "$slug"
     return 0
   fi
 
-  command container stop "$cname" >/dev/null 2>&1 || true
-  command container rm "$cname" >/dev/null 2>&1 || true
+  _eng_stop "$cname"
+  _eng_rm "$cname"
   _ok "Stopped workspace container '${cname}'."
   _integrity_check_saved "$slug" "$workspace_root"
   _egress_stop_proxy_if_idle "$slug"

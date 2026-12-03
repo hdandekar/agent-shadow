@@ -34,14 +34,15 @@ cmd_wash() {
   local is_running="$(_container_names | grep -E "^${cname}$" || true)"
   if [[ -n "$is_running" ]]; then
     _info "Stopping active container '${cname}' before wash…"
-    command container stop "$cname" >/dev/null 2>&1 || true
-    command container rm "$cname" >/dev/null 2>&1 || true
+    _eng_stop "$cname"
+    _eng_rm "$cname"
   fi
 
   # List directories/files inside the home volume to be deleted
   local -a items_found=()
   local raw_ls
-  raw_ls="$(command container run --rm --env AGENT_SHADOW_NO_TRAFFIC=1 --volume "${vol_home}:/home/agent" "$tag" ls -A /home/agent 2>/dev/null || true)"
+  _eng_session_args
+  raw_ls="$(_eng run --rm --env AGENT_SHADOW_NO_TRAFFIC=1 "${reply[@]}" --volume "${vol_home}:/home/agent" "$tag" ls -A /home/agent 2>/dev/null || true)"
   items_found=(${(f)raw_ls})
 
   print -P "\n%F{yellow}⚠️  WARNING: You are about to wash the agent state for '%B${slug}%b'%f"
@@ -68,7 +69,7 @@ cmd_wash() {
     fi
   fi
 
-  command container volume rm "$vol_home" >/dev/null 2>&1 || true
-  command container volume create "$vol_home" >/dev/null 2>&1 || true
+  _eng volume rm "$vol_home" >/dev/null 2>&1 || true
+  _eng volume create "$vol_home" >/dev/null 2>&1 || true
   _ok "Workspace state 'home-${slug}' washed successfully (clean slate)."
 }

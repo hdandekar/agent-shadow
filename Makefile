@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := test
 
-.PHONY: test lint e2e mutants mutants-mac
+.PHONY: test lint e2e e2e-linux mutants mutants-mac
 
 # Host-only tests: no containers, no network; safe on any Mac (and Linux)
 test:
@@ -9,6 +9,10 @@ test:
 # Real-Mac end-to-end tests with Apple container (SECTIONS=run,egress to pick some)
 e2e:
 	@zsh ./tests/mac_e2e_test.zsh $(if $(SECTIONS),--only $(SECTIONS))
+
+# Real-Linux end-to-end tests with Podman or Docker (AGENT_SHADOW_ENGINE=podman|docker)
+e2e-linux:
+	@zsh ./tests/e2e_test.zsh $(if $(SECTIONS),--only $(SECTIONS))
 
 # Break the code on purpose and check the tests notice (unit: fast; mac: slow, needs a Mac)
 mutants:

@@ -40,7 +40,7 @@ _tools_check_running_agents() {
   done
 
   if (( ${#others} )); then
-    _die "Containers named agent-* that aren't from a registered workspace are running:\n$(print -l -- "${others[@]/#/    }")\n  They may have '${vol}' mounted, so 'tools' won't write to it. agent-shadow doesn't stop\n  containers it can't tell are its own: stop them yourself (container stop <name>), then run 'tools' again."
+    _die "Containers named agent-* that aren't from a registered workspace are running:\n$(print -l -- "${others[@]/#/    }")\n  They may have '${vol}' mounted, so 'tools' won't write to it. agent-shadow doesn't stop\n  containers it can't tell are its own: stop them yourself (${AGENT_ENGINE} stop <name>), then run 'tools' again."
   fi
   (( ${#mine} )) || return 0
 
@@ -69,6 +69,7 @@ _tools_run_in_store() {
   # refuses to start a --tty container ("Operation not supported by device").
   local -a tty_arg=()
   [[ -t 0 ]] && tty_arg=(--tty)
+  _eng_session_args
   local -a run_args=(
     --rm
     --interactive
@@ -83,6 +84,7 @@ _tools_run_in_store() {
     --env "BASH_ENV=/etc/profile.d/mise.sh"
     --env "AGENT_SHADOW_NO_TRAFFIC=1"
     --env "PATH=/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/home/agent/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    "${reply[@]}"
   )
 
   _run run "${run_args[@]}" "$tag" /bin/bash --login -c "$bash_cmd"

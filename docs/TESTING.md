@@ -1,22 +1,22 @@
-# Testing agent-shadow on a Mac
+# Testing agent-shadow end-to-end (Mac & Linux)
 
-Apple `container` only runs on macOS, so this is where agent-shadow is really tested. The checks
-cover what agent-shadow decides (the flags it passes, the files it writes, what it refuses, which
-containers it touches), not Apple `container` itself. The host-only `make test` and `make mutants`
-run in CI and aren't covered here.
+The real end-to-end suite lives in [tests/e2e_test.zsh](file:///home/hd.guest/regressq_workspace/homebrew-agent-shadow/tests/e2e_test.zsh) ([tests/mac_e2e_test.zsh](file:///home/hd.guest/regressq_workspace/homebrew-agent-shadow/tests/mac_e2e_test.zsh) wraps it for macOS). The checks cover what agent-shadow decides (the flags it passes, the files it writes, what it refuses, which containers it touches) against a real container engine (Apple `container` on macOS, or `podman` / `docker` on Linux). The host-only `make test` and `make mutants` run in CI and aren't covered here.
 
 ## Before you start
 
-- macOS 26 or later, Apple `container` installed and running (`container system status`).
+- **macOS (`make e2e`):** macOS 26 or later, Apple `container` installed and running (`container system status`).
+- **Linux (`make e2e-linux`):** `podman` (rootless) or `docker` running, plus `zsh` (`AGENT_SHADOW_ENGINE=podman|docker` selects which engine to test).
 - Run from this repository checkout.
 - No agent-shadow container running (`agent-shadow stop --all`): the suite refuses to start otherwise,
   because `tools` (which it tests) refuses to write toolchains while sessions use them.
 
-## 1. `make e2e`
+## 1. `make e2e` / `make e2e-linux`
 
 ```zsh
-make e2e                          # all sections: about 10 minutes, plus one image build the first time
-make e2e SECTIONS=run,egress      # only some sections (setup always runs)
+make e2e                                      # Mac (Apple container): ~10 minutes, plus one image build the first time
+make e2e-linux                                # Linux (prefers podman, else docker)
+AGENT_SHADOW_ENGINE=docker make e2e-linux     # Linux: force Docker
+make e2e SECTIONS=run,egress                  # only some sections (setup always runs)
 ```
 
 **What it touches on your Mac:** everything it creates is named `e2e<random id>` (folders,
@@ -32,7 +32,7 @@ is created if missing and never removed. Approval dialogs are suppressed.
 | :--- | :--- |
 | setup | `init`, `register`, `register --isolated`, `tools use -g` work without a terminal |
 | tools | toolchains installed with `tools` are on PATH in a session; `tools` refuses while a session runs, names it, and stops nothing; `tools --stop` stops it and runs mise |
-| run | the container is removed when the program exits (also an interactive shell); sessions run as non-root `agent`; project mounted read-write at `/workspace`; a subfolder maps to the same subfolder; `/opt/mise` read-only; `mise install` in a session explains what to do; `/home/agent` persists per workspace; `--env`, `--env KEY`, `--env-file` arrive; the exit code is returned; an interactive shell's prompt names the workspace; a git hook written by the session is reported |
+| run | the container is removed when the program exits (also an interactive shell); sessions run as non-root `agent`; project mounted read-write at `/workspace` (and owned by the host user on Linux); a subfolder maps to the same subfolder; `/opt/mise` read-only; `mise install` in a session explains what to do; `/home/agent` persists per workspace; `--env`, `--env KEY`, `--env-file` arrive; the exit code is returned; an interactive shell's prompt names the workspace; a git hook written by the session is reported |
 | lifecycle | `list` shows the background container as running; `start -p` publishes on 127.0.0.1 only (not on the Mac's network address); `connect` and an attaching `run` run as `agent` and get the toolchains and `--env-file`; `stop` reports files changed since `start` and removes the container |
 | network | a running container is reused only on the requested network (shared vs `--isolated`, for `run` and `connect`); a refused run starts no proxy; `stop` stops the workspace's proxy |
 | egress | an `--isolated` network has no direct internet; an allowlisted registry works through the proxy; other hosts are refused and reported; `egress allow` takes effect; approval during a session works on retry and is stored for that workspace only; the proxy stops with the session |

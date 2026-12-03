@@ -9,21 +9,21 @@ How `agent-shadow` is put together: what it mounts, which networks it creates, a
 `agent-shadow` sets up containers, networks and volumes. Installing tools is left to `mise`:
 
 ```
-Host (macOS Tahoe):
+Host (macOS Tahoe / Linux):
 ┌────────────────────────────────────────────────────────┐
-│  agent-shadow (pure /bin/zsh CLI)                      │
-│  - Registers workspaces                                │
-│  - Creates isolated virtual networks (shadow-<slug>-net)│
-│  - Sets up volumes & loopback-only published ports     │
+│  agent-shadow (pure /usr/bin/env zsh CLI)              │
+│  - Engine layer: Apple container | podman | docker     │
+│  - Registers workspaces & creates networks/volumes     │
+│  - Sets up loopback-only published ports (127.0.0.1)   │
 └────────────────────────────────────────────────────────┘
                        │
-       container run   │ (Apple Virtualization Framework)
+       engine run      │ (Micro-VM on macOS; userns/bridge on Linux)
                        ▼
-Container (Ubuntu 24.04 / 26.04 VM):
+Container (Ubuntu 24.04 / 26.04, non-root 'agent' user):
 ┌────────────────────────────────────────────────────────┐
 │  /workspace  ◄── [Bind Mount] Host project directory   │
 │  /opt/mise   ◄── [Volume :ro] Shared mise-store       │
-│  /root       ◄── [Volume :rw] Persistent home-<slug>  │
+│  /home/agent ◄── [Volume :rw] Persistent home-<slug>  │
 │                                                        │
 │  mise shims at /opt/mise/shims (Node, Python, Java)    │
 │  coding agent process (claude, codex, opencode, bash)  │
@@ -44,15 +44,16 @@ Container (Ubuntu 24.04 / 26.04 VM):
 - **Read-only in sessions:** `run` and `start` mount it `:ro`, so nothing in a session can change or delete installed tools.
 - **Writable only through `tools`:** `agent-shadow tools <args...>` starts a temporary container with write access, after checking that no agent containers are running.
 
-### 3. `/root` (`home-<slug>` Persistent Volume)
-- Each registered workspace gets its own volume, mounted at `/root` and kept between sessions.
+### 3. `/home/agent` (`home-<slug>` Persistent Volume)
+- Each registered workspace gets its own volume, mounted at `/home/agent` and kept between sessions.
+- Sessions run as non-root `agent` (UID `1000`, aligned with the host user on Linux via Podman `--userns=keep-id:uid=1000,gid=1000` or Docker `AGENT_HOST_UID`/`GID` in `entrypoint.sh`). `entrypoint.sh` starts briefly as `root` to launch `traffic-monitor.sh`, migrate ownership if needed, and drop privileges via `/usr/local/bin/as-agent` (`setpriv`). `container exec` sessions (`connect` and attaching `run`) also run via `as-agent`.
 - Holds:
   - Agent memories and conversation state (e.g., `~/.claude/`, `~/.codex/`).
   - Authentication tokens and API key caches.
   - Shell command history (`~/.bash_history`).
   - Package manager caches (e.g., `~/.m2/repository` for Maven, `~/.cargo` for Rust).
 - Also anything else written to the home folder, e.g. tools installed into `~/.local/bin` (on `PATH`, after the system directories).
-- **Separate per workspace:** project A's `/root` is a different volume from project B's.
+- **Separate per workspace:** project A's `/home/agent` is a different volume from project B's.
 - **Reset (`wash`):** `agent-shadow wash` deletes and recreates `home-<slug>` after asking for confirmation. Files in `/workspace` are not touched.
 
 ---
@@ -111,7 +112,7 @@ Files in `~/.config/agent-shadow/egress/<slug>/` (mounted read-only at `/cfg`):
 - `approved` — per-workspace approvals (one host per line).
 - `session.log` — watcher decisions for the last `run` session.
 
-Lifecycle: `run`/`start` start the proxy if needed; `run` starts a background watcher (polls `container logs` every `EGRESS_POLL_SECONDS`, opens the dialog with `osascript`, asks once per host per session) and stops the proxy afterwards if no other container of the workspace is running; `stop`/`stop --all` stop it; `init` builds `agent-proxy:latest`. Hosts are validated (`[A-Za-z0-9.-]`, optional leading `*.`) before they reach any file, regex or dialog.
+Lifecycle: `run`/`start` start the proxy if needed (Podman/Apple `container` attach both networks on `run`; Docker runs `create --network shadow-net` → `network connect` → `start`); `run` starts a background watcher (polls proxy logs every `EGRESS_POLL_SECONDS`, opens the dialog with `osascript` on macOS or `zenity`/`kdialog` on Linux GUIs, asks once per host per session) and stops the proxy afterwards if no other container of the workspace is running; `stop`/`stop --all` stop it; `init` builds `agent-proxy:latest`. Hosts are validated (`[A-Za-z0-9.-]`, optional leading `*.`) before they reach any file, regex or dialog.
 
 At session end, `run` reads the proxy log once more and lists hosts refused during the session that the watcher never handled (short commands can finish before its next poll). For non-interactive runs (`run bash -c …`) the watcher also prints `↳ egress: connected to …` / `blocked …` lines as they happen; interactive sessions don't get them, as they would garble a full-screen agent UI.
 

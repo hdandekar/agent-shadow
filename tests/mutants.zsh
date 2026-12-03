@@ -72,6 +72,10 @@ m image-hash-ignores-pins unit lib/agent-shadow/image.zsh \
 m image-always-current unit lib/agent-shadow/image.zsh \
   '  [[ -f "$stamp" && "$(<"$stamp")" == "$(_image_template_hash "$1")" ]]' '  true' \
   "outdated images are never reported"
+m image-no-builder-reset unit lib/agent-shadow/image.zsh \
+  '    if (( rc != 0 )) && grep -qi '\''read-only file system'\'' "$build_log" 2>/dev/null; then' \
+  '    if false; then' \
+  "init fails on a wedged read-only Apple builder instead of resetting and retrying"
 m completion-drift unit completions/_agent-shadow \
   "    'uninstall:Remove workspaces, their volumes and the config (--purge: images and toolchains too)'" '' \
   "a command is missing from the zsh completion"
@@ -85,6 +89,20 @@ m register-loses-distro unit lib/agent-shadow/cmd_register.zsh \
 m tools-ignores-workspace-distro unit lib/agent-shadow/cmd_tools.zsh \
   '    if _registry_lookup "${PWD:A}"; then' '    if false; then' \
   "tools inside a workspace ignores its registered distro"
+m engine-docker-dual-network unit lib/agent-shadow/engine.zsh \
+  '    _eng network connect "$net" "$pname" >/dev/null || { _eng_rm -f "$pname"; return 1; }' \
+  '    true' \
+  "docker egress proxy is never connected to the isolated network"
+m podman-skips-keep-id unit lib/agent-shadow/engine.zsh \
+  '    reply+=(--userns=keep-id:uid=1000,gid=1000 --user 0:0 --cap-add=NET_RAW)' '    true' \
+  "podman sessions drop --userns=keep-id and hit bind-mount UID mismatch"
+m docker-ips-keep-invalid unit lib/agent-shadow/engine.zsh \
+  '        if (v4 || v6) out = out (out == "" ? "" : ",") a' \
+  '        out = out (out == "" ? "" : ",") $0' \
+  "docker _container_ips leaks 'invalid IP' and breaks attach network check"
+m install-blocks-linux unit install.sh \
+  'if [[ "$host_os" != (Darwin|Linux) ]]; then' 'if [[ "$host_os" != Darwin ]]; then' \
+  "install.sh refuses Linux hosts"
 
 # ---- real Mac (tests/mac_e2e_test.zsh --only <sections>) -------------------------------------
 m stop-skips-change-check mac:lifecycle lib/agent-shadow/cmd_stop.zsh \
@@ -111,7 +129,7 @@ m tools-stop-ignored mac:tools lib/agent-shadow/cmd_tools.zsh \
 m tools-stops-foreign mac:stopall lib/agent-shadow/cmd_tools.zsh \
   '  if (( ${#others} )); then' '  if false; then' "tools writes the store while another agent-* container (maybe with it mounted) runs"
 m wash-noop mac:wash lib/agent-shadow/cmd_wash.zsh \
-  '  command container volume rm "$vol_home" >/dev/null 2>&1 || true' '  true' "wash leaves the old /root in place"
+  '  _eng volume rm "$vol_home" >/dev/null 2>&1 || true' '  true' "wash leaves the old /home/agent in place"
 m slug-collision-mac mac:registry lib/agent-shadow/helpers.zsh \
   '  if ! _registry_lookup_by_slug "$base"; then' '  if true; then' \
   "two folders with the same name share one /root"

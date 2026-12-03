@@ -7,12 +7,10 @@ cmd_doctor() {
   _heading "agent-shadow doctor"
   local all_ok=1
 
-  # 1. macOS version
-  _info "Checking macOS version…"
-  if [[ "$(uname -s)" != "Darwin" ]]; then
-    _warn "Not running on macOS — agent-shadow requires macOS 26+ (Tahoe)."
-    all_ok=0
-  else
+  # 1. Host OS
+  _info "Checking host OS…"
+  local host_os; host_os="$(uname -s)"
+  if [[ "$host_os" == "Darwin" ]]; then
     local macos_ver major
     macos_ver="$(sw_vers -productVersion 2>/dev/null || print '0.0')"
     major="${macos_ver%%.*}"
@@ -33,23 +31,60 @@ cmd_doctor() {
         _ok "macOS IPv4 forwarding active (net.inet.ip.forwarding=1)"
       fi
     fi
-  fi
-
-  # 2. container CLI
-  _info "Checking 'container' CLI…"
-  if command -v container &>/dev/null; then
-    _ok "container CLI: $(container --version 2>/dev/null || print unknown)"
-    # The guest kernel is Apple's business: `container system start` installs it when missing.
-    if container system status &>/dev/null; then
-      _ok "container system service: running"
-    else
-      _warn "container system service is stopped — run: container system start"
-      all_ok=0
-    fi
+  elif [[ "$host_os" == "Linux" ]]; then
+    _ok "Linux ($(uname -r), $(uname -m))"
   else
-    _warn "'container' CLI not found. Install with: brew install container"
+    _warn "Unsupported OS '${host_os}' — agent-shadow supports macOS 26+ and Linux."
     all_ok=0
   fi
+
+  # 2. Container engine
+  _info "Checking container engine (${AGENT_ENGINE})…"
+  case "$AGENT_ENGINE" in
+    container)
+      if command -v container &>/dev/null; then
+        _ok "container CLI: $(container --version 2>/dev/null || print unknown)"
+        # The guest kernel is Apple's business: `container system start` installs it when missing.
+        if container system status &>/dev/null; then
+          _ok "container system service: running"
+        else
+          _warn "container system service is stopped — run: container system start"
+          all_ok=0
+        fi
+      else
+        _warn "'container' CLI not found. Install with: brew install container"
+        all_ok=0
+      fi
+      ;;
+    podman)
+      if command -v podman &>/dev/null; then
+        _ok "podman CLI: $(podman --version 2>/dev/null || print unknown)"
+        if command podman info >/dev/null 2>&1; then
+          _ok "podman ready (rootless=$(command podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null || print unknown))"
+        else
+          _warn "podman is not ready — check 'podman info'"
+          all_ok=0
+        fi
+      else
+        _warn "No container engine found. Install Podman (recommended) or Docker."
+        all_ok=0
+      fi
+      ;;
+    docker)
+      if command -v docker &>/dev/null; then
+        _ok "docker CLI: $(docker --version 2>/dev/null || print unknown)"
+        if command docker info >/dev/null 2>&1; then
+          _ok "docker daemon: running"
+        else
+          _warn "docker daemon is stopped or not accessible — start Docker and check permissions"
+          all_ok=0
+        fi
+      else
+        _warn "'docker' CLI not found. Install Docker or Podman."
+        all_ok=0
+      fi
+      ;;
+  esac
 
   # 3. Images: built, and from the current template
   _info "Checking images…"
@@ -76,9 +111,10 @@ cmd_doctor() {
 
   # 4. Shared mise volumes
   _info "Checking shared mise volumes…"
+  local existing_vols; existing_vols="$(_volume_names)"
   for distro in "${SUPPORTED_DISTROS[@]}"; do
     local vol="${MISE_VOLUME[$distro]}"
-    if command container volume ls 2>/dev/null | grep "^${vol}" >/dev/null; then
+    if print -r -- "$existing_vols" | grep -xF -- "${vol}" >/dev/null; then
       _ok "Volume '${vol}' exists (distro: ${distro})"
     else
       _warn "Volume '${vol}' missing — run: agent-shadow init --distro ${distro}"

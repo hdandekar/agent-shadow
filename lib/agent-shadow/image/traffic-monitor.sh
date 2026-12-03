@@ -16,8 +16,11 @@ awk -W version </dev/null 2>/dev/null | grep mawk >/dev/null && AWK="awk -W inte
 record() { $AWK -v logfile="$LOGFILE" -f "$FILTER"; }
 if [ "${1:-}" = --record-only ]; then record; exit; fi
 
+TCPDUMP_FLAGS="-l -n"
+grep '127\.0\.0\.11' /etc/resolv.conf >/dev/null 2>&1 && TCPDUMP_FLAGS="-l -n -v"
+
 touch "$LOGFILE"
 while true; do
-  tcpdump -l -n -i any 'udp port 53 or (tcp[tcpflags] & tcp-syn != 0 and tcp[tcpflags] & tcp-ack == 0 and not src net 127.0.0.0/8)' 2>/dev/null | record
+  tcpdump $TCPDUMP_FLAGS -i any 'udp port 53 or (tcp[tcpflags] & tcp-syn != 0 and tcp[tcpflags] & tcp-ack == 0 and not src net 127.0.0.0/8)' 2>/dev/null | record
   sleep 2
 done

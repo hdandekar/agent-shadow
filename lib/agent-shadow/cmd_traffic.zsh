@@ -5,8 +5,12 @@
 
 # _traffic_known <dest> : allowlisted (uses the caller's `eres`, from _allowlist_eres)
 _traffic_known() { _allowlist_match "$1" "${eres[@]}"; }
-# _traffic_dest <dest> : the destination, with "(your Mac)" when it is the network gateway
-_traffic_dest() { if [[ -n "$gw" && "${1%:*}" == "$gw" ]]; then print -r -- "$1  (your Mac)"; else print -r -- "$1"; fi; }
+# _traffic_dest <dest> : the destination, with "(your Mac)" / "(host)" when it is the network gateway
+_traffic_dest() {
+  local label="your Mac"
+  [[ "$(uname -s)" == Linux ]] && label="host"
+  if [[ -n "$gw" && "${1%:*}" == "$gw" ]]; then print -r -- "$1  (${label})"; else print -r -- "$1"; fi
+}
 
 cmd_traffic() {
   local target=""
@@ -51,9 +55,9 @@ cmd_traffic() {
     _info "Clearing network traffic log for '${slug}'…"
     local clear_cmd="chattr -a /home/agent/.traffic.log 2>/dev/null || true; truncate -s 0 /home/agent/.traffic.log 2>/dev/null || true; chattr +a /home/agent/.traffic.log 2>/dev/null || true"
     if [[ -n "$is_running" ]]; then
-      command container exec "$cname" /bin/sh -c "$clear_cmd" 2>/dev/null || true
+      _eng exec "$cname" /bin/sh -c "$clear_cmd" 2>/dev/null || true
     else
-      command container run --rm --env AGENT_SHADOW_TRAFFIC_CLEAR=1 --volume "${vol_home}:/home/agent" "$tag" true 2>/dev/null || true
+      _eng run --rm --env AGENT_SHADOW_TRAFFIC_CLEAR=1 --volume "${vol_home}:/home/agent" "$tag" true 2>/dev/null || true
     fi
     _ok "Traffic log cleared for '${slug}'."
     return 0
@@ -75,7 +79,7 @@ cmd_traffic() {
     printf "%-20s %-6s %s\n" "────────────────────" "──────" "───────────"
 
     # Stream and filter via Zsh loop
-    command container exec "$cname" tail -f -n 20 /home/agent/.traffic.log 2>/dev/null | while IFS=$'\t' read -r ts type dest; do
+    _eng exec "$cname" tail -f -n 20 /home/agent/.traffic.log 2>/dev/null | while IFS=$'\t' read -r ts type dest; do
       [[ -z "$ts" || -z "$dest" ]] && continue
       if (( ! show_all )) && _traffic_known "$dest"; then
         continue
@@ -88,9 +92,10 @@ cmd_traffic() {
   # Audit / Display mode
   local log_content=""
   if [[ -n "$is_running" ]]; then
-    log_content="$(command container exec "$cname" cat /home/agent/.traffic.log 2>/dev/null || true)"
+    log_content="$(_eng exec "$cname" cat /home/agent/.traffic.log 2>/dev/null || true)"
   else
-    log_content="$(command container run --rm --env AGENT_SHADOW_NO_TRAFFIC=1 --volume "${vol_home}:/home/agent" "$tag" cat /home/agent/.traffic.log 2>/dev/null || true)"
+    _eng_session_args
+    log_content="$(_eng run --rm --env AGENT_SHADOW_NO_TRAFFIC=1 "${reply[@]}" --volume "${vol_home}:/home/agent" "$tag" cat /home/agent/.traffic.log 2>/dev/null || true)"
   fi
 
   if [[ -z "$log_content" ]]; then

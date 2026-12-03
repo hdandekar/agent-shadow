@@ -28,7 +28,7 @@ cmd_uninstall() {
   local -a cnames=() vnames=() nnames=() inames=() existing
   local c v
   for c in ${(f)"$(_container_names -a)"}; do _shadow_owns_container "$c" && cnames+=("$c"); done
-  existing=(${(f)"$(command container volume ls 2>/dev/null | awk 'NR == 1 && $1 ~ /^[A-Z]+$/ { next } NF { print $1 }')"})
+  existing=(${(f)"$(_volume_names)"})
   for slug in "${slugs[@]}"; do (( ${existing[(Ie)home-${slug}]} )) && vnames+=("home-${slug}"); done
   if (( purge )); then
     for v in ${(u)MISE_VOLUME}; do (( ${existing[(Ie)$v]} )) && vnames+=("$v"); done
@@ -65,13 +65,13 @@ cmd_uninstall() {
   fi
 
   for c in "${cnames[@]}"; do
-    command container stop "$c" >/dev/null 2>&1 || true
-    command container rm -f "$c" >/dev/null 2>&1 || true
+    _eng_stop "$c"
+    _eng_rm -f "$c"
   done
-  for v in "${vnames[@]}"; do command container volume rm "$v" >/dev/null 2>&1 || true; done
-  for net in "${nnames[@]}"; do command container network rm "$net" >/dev/null 2>&1 || true; done
+  for v in "${vnames[@]}"; do _eng volume rm "$v" >/dev/null 2>&1 || true; done
+  for net in "${nnames[@]}"; do _eng network rm "$net" >/dev/null 2>&1 || true; done
   for c in "${inames[@]}"; do
-    command container image rm "$c" >/dev/null 2>&1 || true
+    _eng image rm "$c" >/dev/null 2>&1 || true
     rm -f "$(_image_stamp_file "$c")"
   done
   rm -rf "$CONF_DIR"

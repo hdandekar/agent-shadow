@@ -61,7 +61,7 @@ cmd_run() {
     target="agent-${slug}"; fix="Stop it and run again:  agent-shadow stop ${slug}"
   elif _container_names | grep -xF -- "agent-${agent_id}-${slug}" >/dev/null; then
     target="agent-${agent_id}-${slug}"
-    fix="Exit the other 'agent-shadow run ${agent}' session in this workspace (or: container stop ${target}), then run again."
+    fix="Exit the other 'agent-shadow run ${agent}' session in this workspace (or: ${AGENT_ENGINE} stop ${target}), then run again."
   fi
   [[ -n "$target" ]] && _require_same_network "$target" "$net" "$fix"
 

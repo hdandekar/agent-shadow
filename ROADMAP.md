@@ -56,21 +56,15 @@ works as today, in that distro's own package manager.
 
 ---
 
-### Issue 2: Linux and Windows (WSL2) hosts via Podman or Docker
+### Issue 2: Linux (Podman or Docker) and Windows (WSL2) hosts
 
-- **Status:** Proposed
+- **Status:** Linux (`podman` and `docker`) implemented; WSL2 next
 
-#### Problem
+#### Implemented for Linux
+1. **Engine abstraction (`engine.zsh`):** Apple `container` on macOS, `podman` (preferred, rootless with `--userns=keep-id`) or `docker` (`AGENT_SHADOW_ENGINE` overrides) on Linux, including Docker's two-step proxy network attach (`create` + `network connect` + `start`), multi-arch `mise` checksums (`arm64` + `x64`), host UID alignment, `zenity`/`kdialog` egress dialog fallback, and Linux `install.sh` / `doctor`.
+
+#### Remaining for Windows (WSL2)
 On Windows, WSL2 mounts the Windows drives under `/mnt/c/Users/<user>/` by default. An agent running directly
 in WSL2 can read Windows credentials (`.ssh`, `.aws`), browser data and personal files, and can delete them.
-On a Linux host, an agent running directly has the same access to `$HOME`.
-
-#### Idea
-1. **Detect the container engine** in `helpers.zsh`: Apple `container` on macOS, `podman` or `docker` on Linux and
-   WSL2, and have `_run()` call whichever is available.
-2. **Refuse risky folders** in `cmd_register.zsh`: on WSL2 also refuse `/mnt/c`, `/mnt/d`, and so on, as `$HOME` and `/`
-   are refused today. Only the project folder is mounted, so the Windows drives stay out of reach.
-3. **Installer:** install to `~/.local/bin/agent-shadow` on Linux/WSL2 and check that `podman` or `docker` is present.
-
-Open question: Apple-specific parts (the egress dialog uses `osascript`, `--internal` networks) need an
-equivalent or have to be switched off on other engines.
+- Detect WSL2 (`/proc/sys/fs/binfmt_misc/WSLInterop` / `WSL_DISTRO_NAME`).
+- Refuse `/mnt/<drive>`, `/mnt/<drive>/Users`, etc. in `cmd_register.zsh`, and warn when registering projects on slow `/mnt/<drive>` DrvFs mounts.

@@ -9,6 +9,21 @@ fi
 
 agent_uid="$(id -u agent 2>/dev/null || echo 1000)"
 agent_gid="$(id -g agent 2>/dev/null || echo 1000)"
+want_uid="${AGENT_HOST_UID:-$agent_uid}"
+want_gid="${AGENT_HOST_GID:-$agent_gid}"
+
+# Align 'agent' UID/GID with the Linux host user when needed (Docker/Podman bind mounts preserve UID)
+if [ "$want_uid" -gt 0 ] 2>/dev/null && [ "$want_gid" -gt 0 ] 2>/dev/null; then
+  if [ "$want_gid" != "$agent_gid" ]; then
+    groupmod -o -g "$want_gid" agent 2>/dev/null || true
+    agent_gid="$want_gid"
+  fi
+  if [ "$want_uid" != "$agent_uid" ]; then
+    usermod -o -u "$want_uid" agent 2>/dev/null || true
+    agent_uid="$want_uid"
+    chown -R "${agent_uid}:${agent_gid}" /home/agent 2>/dev/null || true
+  fi
+fi
 
 # Migrate / make writable persistent home and writable mise-store volumes (new volumes start root-owned)
 if [ -d /home/agent ] && [ "$(stat -c '%u' /home/agent 2>/dev/null || echo 0)" != "$agent_uid" ]; then

@@ -35,7 +35,7 @@ cmd_start() {
     return 0
   fi
   _image_warn_if_stale "$distro" "$tag"
-  command container rm -f "$cname" >/dev/null 2>&1 || true   # a stopped one with the same name
+  _eng_rm -f "$cname"   # a stopped one with the same name
 
   _heading "agent-shadow start"
   _info "Workspace : ${workspace_root} → /workspace"

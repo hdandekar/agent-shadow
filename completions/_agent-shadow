@@ -4,7 +4,7 @@ _agent_shadow_commands() {
   local -a commands
   commands=(
     'init:Build base image and seed shared mise-store volume'
-    'register:Register a project directory with network and root volume'
+    'register:Register a project directory with network and home volume'
     'unregister:Remove workspace directory from registry'
     'start:Start background container (keeps ports open)'
     'connect:Open interactive shell in workspace container'

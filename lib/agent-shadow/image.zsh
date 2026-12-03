@@ -32,10 +32,14 @@ _default_distro_from_images() {
 
 # _image_exists <name:tag> : the image is in the local store (NAME may carry a registry prefix)
 _image_exists() {
-  command container image ls 2>/dev/null | awk -v n="${1%%:*}" -v t="${1##*:}" '
-    NR == 1 && $1 ~ /^[A-Z]+$/ { next }
-    ($1 == n || $1 ~ ("/" n "$")) && $2 == t { found = 1 }
-    END { exit !found }'
+  if [[ "$AGENT_ENGINE" == container ]]; then
+    command container image ls 2>/dev/null | awk -v n="${1%%:*}" -v t="${1##*:}" '
+      NR == 1 && $1 ~ /^[A-Z]+$/ { next }
+      ($1 == n || $1 ~ ("/" n "$")) && $2 == t { found = 1 }
+      END { exit !found }'
+  else
+    _eng image inspect "$1" >/dev/null 2>&1
+  fi
 }
 
 # _image_context <distro|proxy> <dir> : write the build context (Containerfile + scripts) to <dir>
@@ -65,7 +69,7 @@ _image_build_args() {
   local base="${BASE_IMAGE[$d]}"
   [[ -n "${BASE_IMAGE_SHA[$d]:-}" ]] && base="${base}@${BASE_IMAGE_SHA[$d]}"
   reply=(--build-arg "BASE_IMAGE=${base}")
-  [[ "$1" == proxy ]] || reply+=(--build-arg "MISE_VERSION=${MISE_VERSION}" --build-arg "MISE_SHA256=${MISE_SHA256_LINUX_ARM64}")
+  [[ "$1" == proxy ]] || reply+=(--build-arg "MISE_VERSION=${MISE_VERSION}" --build-arg "MISE_SHA256=${MISE_SHA256_LINUX_ARM64}" --build-arg "MISE_SHA256_X64=${MISE_SHA256_LINUX_X64}")
 }
 
 # _image_template_hash <distro|proxy> : SHA-256 of everything the build would use
@@ -112,8 +116,25 @@ _image_ensure() {
   [[ "$name" != proxy && -f "$(_append_file "$name")" ]] && _info "Adding your layers from $(_append_file "$name")"
   _image_build_args "$name"
   _info "Building image ${tag} (the first build downloads the base image and packages; this takes a few minutes)…"
-  command container build --tag "$tag" --file "${ctx}/Containerfile" "${reply[@]}" "$ctx" || \
-    _die "Building '${tag}' failed (see the output above). Build files: ${ctx}"
+  local rc=0 build_log=""
+  if [[ "$AGENT_ENGINE" == container ]]; then
+    build_log="$(mktemp "${TMPDIR:-/tmp}/agent-shadow-build.XXXXXX")"
+    _eng build --tag "$tag" --file "${ctx}/Containerfile" "${reply[@]}" "$ctx" 2>&1 | tee "$build_log" || \
+      rc=$(( ${pipestatus[1]:-1} ? ${pipestatus[1]:-1} : 1 ))
+    # Apple container's internal BuildKit builder VM can remount /tmp read-only (e.g. after upgrades or disk glitches).
+    # Reset the builder once and retry so users don't have to clean it up manually.
+    if (( rc != 0 )) && grep -qi 'read-only file system' "$build_log" 2>/dev/null; then
+      _warn "Apple 'container' builder hit a read-only filesystem error — resetting builder and retrying…"
+      command container builder stop >/dev/null 2>&1 || true
+      command container builder delete --force >/dev/null 2>&1 || true
+      rc=0
+      _eng build --tag "$tag" --file "${ctx}/Containerfile" "${reply[@]}" "$ctx" || rc=$?
+    fi
+    rm -f "$build_log"
+  else
+    _eng build --tag "$tag" --file "${ctx}/Containerfile" "${reply[@]}" "$ctx" || rc=$?
+  fi
+  (( rc == 0 )) || _die "Building '${tag}' failed (see the output above). Build files: ${ctx}"
   mkdir -p "$IMAGE_STATE_DIR"
   _image_template_hash "$name" > "$(_image_stamp_file "$tag")"
   _ok "Image '${tag}' built."

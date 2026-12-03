@@ -2,7 +2,7 @@
 
 What `agent-shadow` protects, what it does not, and why some things are deliberately left out.
 
-The starting point: **treat the agent as untrusted code inside a separate Linux VM.** Sessions run as a non-root user (`agent`, without `sudo`), and an agent can run any shell command as that user; its own "Allow this command?" prompts can be worked around (subshells, encoded commands, instructions hidden in files it reads). So agent-shadow does not depend on them. Each container runs in a separate Linux VM. The guest can access host files through explicit mounts and can read any environment variables passed into it; network reachability is separate from those filesystem boundaries. This limits direct host access, but does not stop the agent changing mounted project files or establish that every VM escape is impossible.
+The starting point: **treat the agent as untrusted code inside an isolated container.** Sessions run as a non-root user (`agent`, without `sudo`), and an agent can run any shell command as that user; its own "Allow this command?" prompts can be worked around (subshells, encoded commands, instructions hidden in files it reads). So agent-shadow does not depend on them. On macOS, each Apple `container` runs in a separate Linux VM; on Linux, Podman (rootless with user namespaces, recommended) or Docker containers share the host Linux kernel (namespaces, cgroups, seccomp). The guest can access host files through explicit mounts and can read any environment variables passed into it; network reachability is separate from those filesystem boundaries. This limits direct host access, but does not stop the agent changing mounted project files or establish that every VM/kernel escape is impossible.
 
 ---
 
@@ -140,7 +140,7 @@ What helps:
 
 ## 6. Outbound network (`--isolated`)
 
-On the default shared Apple Container `shadow-net`, containers have normal internet access. This network is not a transparent mirror of macOS networking; do not assume it has the same routes, DNS, VPN access, or firewall policy as the Mac. `--network NAME` attaches to a named Apple Container network and does not imply isolation. `agent-shadow traffic` lists what containers connected to, but that log is inside the container, so root there could edit it. `--isolated` blocks instead of just recording:
+On the default shared `shadow-net`, containers have normal internet access. This network is not a transparent mirror of host networking; do not assume it has the same routes, DNS, VPN access, or firewall policy as the host. `--network NAME` attaches to a named container network and does not imply isolation. `agent-shadow traffic` lists what containers connected to (the monitor runs as root and marks `/home/agent/.traffic.log` append-only where supported, though it is meant for audit rather than tamper-proof enforcement). `--isolated` blocks instead of just recording:
 
 * **Internet egress:** `shadow-<slug>-net` is created `--internal` (Apple Container reports `hostOnly`). Live tests on container 1.7.1 blocked direct HTTP to numeric public IP `1.1.1.1:80` and direct HTTPS to `example.com`; approved HTTPS through the proxy succeeded, and a non-allowlisted host was denied.
 * **One exit:** the proxy `shadow-proxy-<slug>` runs in its own VM; its config is mounted read-only, and it does not forward packets (`ip_forward=0`), so the agent can neither change it nor route around it.
@@ -184,10 +184,10 @@ What you trust when you install and build, as of now:
 | agent-shadow (Homebrew) | Tagged GitHub source archive named in `Formula/agent-shadow.rb` (the tap is this repository) | Homebrew checks the archive against the formula's SHA-256; no signature. Whoever controls the repository controls both the formula and the code |
 | agent-shadow (`./install.sh`) | The checkout you run it from | Whatever you checked out |
 | Base images `ubuntu:24.04` / `ubuntu:26.04` (also the proxy image) | Docker Hub | Pinned by digest in `helpers.zsh` (`BASE_IMAGE_SHA`); the container runtime checks downloaded content against it |
-| `mise` in the image | GitHub release `v2026.11.10`, `linux-arm64` binary | SHA-256 recorded in `helpers.zsh`, checked with `sha256sum -c` at build time |
+| `mise` in the image | GitHub release `v2026.11.10`, `linux-arm64` / `linux-x64` binaries | SHA-256 recorded in `helpers.zsh`, checked with `sha256sum -c` at build time |
 | Ubuntu packages (`git`, `curl`, `tinyproxy`, …) | Ubuntu package mirrors via `apt` | Only apt's own signature checks |
 | Tools installed with `agent-shadow tools` | Whatever registry `mise` uses for each tool | As far as `mise` checks them |
-| Guest kernel | Apple `container`'s recommended kernel download | As far as Apple `container` checks it |
+| Guest kernel | Apple `container`'s recommended kernel download (macOS) or host Linux kernel (Podman/Docker) | As far as Apple `container` / host OS checks it |
 
 The formula's SHA-256 detects an archive that differs from the one the formula was written for; it is not an
 independent signature or protection against a compromised repository or maintainer account.

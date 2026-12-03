@@ -87,6 +87,8 @@ _session_container_args() {
     esac
     a+=(--publish "127.0.0.1:${host_port}:${container_port}")
   done
+  _eng_session_args
+  a+=("${reply[@]}")
   _session_env_args
   reply=("${a[@]}" "${reply[@]}")
 }

@@ -76,13 +76,13 @@ cmd_register() {
 
   # Create or ensure network exists
   _info "Ensuring network '${net}' exists…"
-  command container network create "${net_args[@]}" 2>/dev/null || \
+  _eng network create "${net_args[@]}" 2>/dev/null || \
     _warn "Network '${net}' may already exist — skipping."
   _ok "Network '${net}' ready."
 
-  # Create persistent /root volume
+  # Create persistent home volume
   _info "Creating volume '${vol_home}'…"
-  command container volume create "$vol_home" 2>/dev/null || \
+  _eng volume create "$vol_home" 2>/dev/null || \
     _warn "Volume '${vol_home}' may already exist — skipping."
   _ok "Volume '${vol_home}' ready."
 
@@ -121,11 +121,11 @@ cmd_unregister() {
   leftovers=(${(f)"$(_container_names -a | grep -E "^(agent-(.+-)?${slug}|shadow-proxy-${slug})\$" || true)"})
 
   _info "Volumes and networks are NOT deleted automatically. To clean up:"
-  (( ${#leftovers} )) && _info "  container rm -f ${leftovers[*]}      # first: they still use the volume"
-  _info "  container volume rm home-${slug}"
+  (( ${#leftovers} )) && _info "  ${AGENT_ENGINE} rm -f ${leftovers[*]}      # first: they still use the volume"
+  _info "  ${AGENT_ENGINE} volume rm home-${slug}"
   # Only a workspace-specific network (registered --isolated) is ours to delete;
   # never suggest deleting shadow-net or a custom shared network.
   if [[ "$reg_net" == "shadow-${slug}-net" ]]; then
-    _info "  container network rm shadow-${slug}-net"
+    _info "  ${AGENT_ENGINE} network rm shadow-${slug}-net"
   fi
 }
