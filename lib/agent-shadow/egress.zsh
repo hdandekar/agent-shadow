@@ -508,6 +508,19 @@ _egress_session_run() {
   return $rc
 }
 
+# _egress_list_file <title> <file> <hint if it doesn't exist> : one allowlist file for `egress list`
+_egress_list_file() {
+  local title="$1" file="$2" hint="$3"
+  print -P "\n%B${title}%b" >&2
+  if [[ ! -f "$file" ]]; then
+    print -r -- "  (none: ${file} doesn't exist yet. ${hint})" >&2
+    return 0
+  fi
+  print -r -- "  ${file}" >&2
+  local -a entries=("${(@f)$(_egress_read_list "$file")}")
+  if [[ -n "${entries[1]:-}" ]]; then print -rl -- "${entries[@]/#/    }" >&2; else print "    (none)" >&2; fi
+}
+
 # ---------------------------------------------------------------------------
 # `agent-shadow egress [dir] list | allow <host> | revoke <host> | watch`
 # ---------------------------------------------------------------------------
@@ -528,23 +541,21 @@ cmd_egress() {
     list)
       _heading "agent-shadow egress (${slug})"
       if _egress_is_isolated "$net" "$slug"; then
-        _ok "Workspace network '${net}' is isolated — outbound traffic goes through the approval proxy."
+        _ok "Isolated: outbound traffic goes through the approval proxy, which allows only the hosts below."
+        if _egress_proxy_running "$slug"; then
+          _ok "Proxy '$(_egress_proxy_name "$slug")' is running."
+        else
+          print -r -- "    Proxy '$(_egress_proxy_name "$slug")' isn't running; it starts with the next run or start." >&2
+        fi
       else
-        _warn "Workspace uses '${net}' (not isolated) — egress approval is not active."
-        _info "  Enable with: agent-shadow register --isolated <dir>"
+        _warn "Not isolated: this project uses '${net}', so nothing below is enforced. To enforce it: agent-shadow register --isolated <dir>"
       fi
-      if _egress_proxy_running "$slug"; then
-        _ok "Proxy '$(_egress_proxy_name "$slug")' is running."
-      else
-        _info "Proxy '$(_egress_proxy_name "$slug")' is not running (starts with run/start)."
-      fi
-      print -P "\n%BApproved for this workspace%b (${dir}/approved):" >&2
-      local -a appr=("${(@f)$(_egress_read_list "${dir}/approved")}")
-      if [[ -n "${appr[1]:-}" ]]; then print -rl -- "${appr[@]/#/  }" >&2; else print "  (none)" >&2; fi
-      print -P "\n%BGlobal allowlist%b (${ALLOWLIST_FILE}):" >&2
-      local -a glob=("${(@f)$(_egress_read_list "$ALLOWLIST_FILE")}")
-      if [[ -n "${glob[1]:-}" ]]; then print -rl -- "${glob[@]/#/  }" >&2; else print "  (none)" >&2; fi
-      print -P "\n%BBuilt-in defaults%b: ${#DEFAULT_ALLOWLIST} patterns (npm, PyPI, crates, GitHub, Ubuntu, mise, LLM APIs)" >&2
+      _egress_list_file "Approved for this project" "${dir}/approved" \
+        "'agent-shadow egress allow <host>' creates it."
+      _egress_list_file "Your allowlist, for every isolated project" "$ALLOWLIST_FILE" \
+        "Create it to allow hosts everywhere: one host or *.domain per line, # for comments."
+      print -P "\n%BBuilt in%b (part of agent-shadow ${AGENT_SHADOW_VERSION}; updated with it, so don't copy them into your files):" >&2
+      print -rl -- "${DEFAULT_ALLOWLIST[@]/#/  }" >&2
       ;;
     allow)
       local host="${1:-}"

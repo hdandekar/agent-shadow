@@ -53,6 +53,10 @@ m egress-validator-open unit lib/agent-shadow/egress.zsh \
 m proxy-default-allow-unit unit lib/agent-shadow/egress.zsh \
   'FilterDefaultDeny Yes' 'FilterDefaultDeny No' "the proxy allows every host"
 
+m egress-list-hides-builtins unit lib/agent-shadow/egress.zsh \
+  '      print -rl -- "${DEFAULT_ALLOWLIST[@]/#/  }" >&2' '      true' \
+  "egress list shows only a count of the built-in allowlist, not what is allowed"
+
 m install-uses-cwd unit install.sh \
   $'if ! [[ -f "$SCRIPT_PATH" && "${SCRIPT_PATH:t}" == install.sh && -f "${SCRIPT_PATH:A:h}/bin/agent-shadow" ]]; then' \
   $'if ! [[ -f "${PWD}/bin/agent-shadow" ]]; then' \

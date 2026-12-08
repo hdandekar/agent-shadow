@@ -280,6 +280,10 @@ assert_contains "egress allow stores the host lowercased" "  api.example.com" "$
 assert_equal "egress allow rejects an invalid host" "1" "$(cd "${T}/egws" && rc_of "$BIN" egress allow 'bad host')"
 out="$(cd "${T}/egws" && "$BIN" egress revoke api.example.com 2>&1; "$BIN" egress list 2>&1)"
 assert_contains "egress revoke removes it" "(none)" "$out"
+out="$(cd "${T}/egws" && "$BIN" egress list 2>&1)"
+assert_contains "egress list shows the built-in allowlist itself, not just a count" "  registry.npmjs.org" "$out"
+assert_contains "…and the version it comes with" "part of agent-shadow ${v_code}" "$out"
+assert_contains "a file that doesn't exist is called that, not listed as if it did" "allowlist doesn't exist yet" "$out"
 
 # One allowlist, one answer: the proxy's filter file and `traffic` must agree, host by host
 print -l '# global allowlist' '*.astral.sh' > "${XDG_CONFIG_HOME}/agent-shadow/allowlist"
