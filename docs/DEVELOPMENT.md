@@ -74,18 +74,24 @@ Container (Ubuntu 24.04 / 26.04, non-root 'agent' user):
 
 ---
 
-## `mise install` Inside a Session
+## mise Inside a Session
 
-The image's `/etc/profile.d/mise.sh` defines a `mise` shell function. For `install`, `use`, `upgrade` and `uninstall` it checks whether `/opt/mise` is writable. In a session it isn't, so instead of a read-only error it prints the `agent-shadow tools …` command to run on the Mac.
+Sessions set `MISE_DATA_DIR=/home/agent/.local/share/mise` (the project's `home-<slug>` volume) and `MISE_SHARED_INSTALL_DIRS=/opt/mise/installs` (the read-only store), mise's own [shared install dirs](https://mise.jdx.dev/configuration/settings.html#shared_install_dirs). A version found in the store is used from there; any other is installed for that project only. The project's shims come first on `PATH`.
+
+The image's `/etc/profile.d/mise.sh` defines a `mise` shell function that refuses only what would change the store for every project (`use`/`install`/`uninstall` with `-g`, `upgrade`, `prune`) and prints the `agent-shadow tools …` command to run on the Mac instead. Sessions also set `DISABLE_AUTOUPDATER=1`: Claude Code can't update itself in a read-only store.
 
 ---
 
-## Background Container Lifecycle (`start`, `connect`, `stop`)
+## The Project VM (`run`, `start`, `connect`, `stop`)
 
-- **`start`:** runs a background container (`agent-<slug>`) whose main process is `sleep infinity`. Published ports stay bound to `127.0.0.1`.
-- **`connect`** (alias `shell`): opens a bash shell in it with `container exec`. Exiting the shell leaves the container and its servers running.
-- **`run` while it is running:** if `agent-<slug>` is running, `run <agent>` executes the agent in it with `container exec` instead of starting a new container.
-- **`stop`:** stops and removes it.
+Every workspace runs in one container, `agent-<slug>` (on macOS one VM), shared by all its sessions. Apple `container` attaches a named volume (`home-<slug>`) to one VM at a time, so a second VM of the same workspace would fail with `VZErrorDomain Code=2 "The storage device attachment is invalid."`. The read-only `mise-store` is attached to the VMs of several workspaces at once.
+
+- **Main process:** a small keeper script (`VM_KEEPER_SH` in `session.zsh`), passed on the command line so no image rebuild is needed.
+- **Sessions:** `run` and `connect` start the program with `exec` through a wrapper (`VM_SESSION_SH`) that writes `/tmp/.agent-shadow/sessions/<its PID>` and execs `as-agent`, so the PID stays the program's. Only that program counts: a process it leaves running doesn't keep the VM (servers that should outlive a session: `start`).
+- **End:** every second the keeper drops `sessions/<pid>` entries whose process is gone (`/proc/<pid>`). Once a session has started and none is left, and there is no `keep` file, it writes `closing` and exits; `--rm` removes the container. A session started in that same second finds `closing`, says "run the command again" and doesn't start its program: no more handling than that, on purpose (nobody types that fast). Plain `sh` only, decided inside the VM.
+- **`start`:** creates the VM with `keep` (no `--rm`), or writes `keep` into a running one. Published ports stay bound to `127.0.0.1`.
+- **`--env` / `--env-file`:** for `run` they go to that session's `exec` only, never into the shared VM; for `start` they are set on the VM.
+- **`stop`:** stops and removes the VM, ending every session in it.
 
 ---
 

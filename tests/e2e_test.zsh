@@ -87,6 +87,8 @@ fail() {
   print -r -- "       ----------------------------------"
 }
 check()      { if eval "$2"; then pass "$1"; else fail "$1" "condition: $2"; fi; }
+# wait_for <what> <condition> <seconds> : poll until the condition holds (the check after it reports)
+wait_for()   { local i; for (( i = 0; i < $3; i++ )); do eval "$2" && return 0; sleep 1; done; return 0; }
 expect_rc()  { [[ "$RC" == "$2" ]] && pass "$1" || fail "$1" "expected exit ${2}"; }
 expect_nonzero() { (( RC != 0 )) && pass "$1" || fail "$1" "expected a non-zero exit"; }
 expect_in()  { [[ "$OUT" == *"$2"* ]] && pass "$1" || fail "$1" "expected output to contain: $2"; }
@@ -250,11 +252,13 @@ sec_run() {
   expect_not_in "session does not run as uid 0" "UID=0"
   as run bash -c 'node -e "console.log(6*7)"'
   expect_in "node executes code in the sandbox" "42"
-  check "the run container is gone once the program exits (not running)" '! running "agent-bash-${S1}"'
-  check "…and not left behind stopped either (removed)" '! exists_container "agent-bash-${S1}"'
+  wait_for "the project VM to end after the program" '! exists_container "agent-${S1}"' 20
+  check "the project VM is gone once the program exits (not running)" '! running "agent-${S1}"'
+  check "…and not left behind stopped either (removed)" '! exists_container "agent-${S1}"'
   LAST="print exit | agent-shadow run bash   (interactive shell, ends with exit)"
   RC=0; OUT="$(print exit | (cd "$W1" && "$BIN" run bash 2>&1))" || RC=$?
-  check "an interactive run bash that exits leaves no container behind" '! exists_container "agent-bash-${S1}"'
+  wait_for "the project VM to end after the shell" '! exists_container "agent-${S1}"' 20
+  check "an interactive run bash that exits leaves no container behind" '! exists_container "agent-${S1}"'
   print HOSTDATA > "${W1}/host.txt"
   as run bash -c 'cat /workspace/host.txt; echo FROM-CONTAINER > /workspace/from-container.txt'
   expect_in "project folder is visible at /workspace" "HOSTDATA"
@@ -270,9 +274,18 @@ sec_run() {
   CWD="$W1"
   as run bash -c 'touch /opt/mise/.e2e-probe 2>/dev/null && echo MISE=writable || echo MISE=readonly'
   expect_in "/opt/mise (shared toolchains) is read-only in a session" "MISE=readonly"
-  as run bash -c 'mise install python@3.12'
-  expect_nonzero "mise install inside a session fails"
-  expect_in "mise install inside a session explains to use 'agent-shadow tools'" "agent-shadow notice"
+  as run bash -c 'mise use -g python@3.12'
+  expect_nonzero "mise use -g (tools for every project) inside a session is refused"
+  expect_in "…and names the host command instead" "agent-shadow tools use -g python@3.12"
+  # mise's own way per project: shared versions are used from the store, others installed into the project
+  as run bash -c 'mise use node@24 >/dev/null 2>&1; echo "RC=$? NODE=$(node --version)"; ls /home/agent/.local/share/mise/installs 2>/dev/null | grep -x node || echo NOT-COPIED'
+  expect_in "mise use of a version in the shared store works in a session" "RC=0 NODE=v24."
+  expect_in "…and uses the shared install (nothing copied into the project)" "NOT-COPIED"
+  as run bash -c 'mise use jq@1.7.1 >/dev/null 2>&1; echo "RC=$?"; jq --version; mise which jq'
+  expect_in "mise use of a tool the store doesn't have installs it for this project" "RC=0"
+  expect_in "…and it runs" "jq-1.7.1"
+  expect_in "…from the project's /home/agent volume, not the shared store" "/home/agent/.local/share/mise/installs/jq"
+  rm -f "${W1}/mise.toml"
   as run bash -c "echo TOKEN-${PFX} > /home/agent/.e2e-token"
   as run bash -c 'cat /home/agent/.e2e-token'
   expect_in "/home/agent survives between sessions (per-workspace volume)" "TOKEN-${PFX}"
@@ -291,6 +304,25 @@ sec_run() {
   as run bash -c 'echo "#!/bin/sh" > /workspace/.git/hooks/pre-commit'
   expect_in "a git hook written by the session is reported" "added     .git/hooks/pre-commit"
   rm -f "${W1}/.git/hooks/pre-commit"
+
+  # One VM per project, shared by its sessions (`run claude` in one terminal, `run bash` in another).
+  # On Apple container a second VM of the project would fail on home-<slug> (VZErrorDomain Code=2).
+  (cd "$W1" && "$BIN" run --env E2E_SECRET=first sleep 25 >/dev/null 2>&1 </dev/null) &
+  local first=$!
+  wait_for "the first session's project VM to run" 'running "agent-${S1}"' 60
+  as run bash -c 'echo "SECOND-OK S=${E2E_SECRET:-none}"'
+  expect_in "a second program runs while another program's session runs in the same project" "SECOND-OK"
+  expect_in "…in the same project VM (it joins, doesn't boot a second one)" "attaching to agent-${S1}"
+  expect_in "--env of one session doesn't reach the others (it isn't baked into the shared VM)" "S=none"
+  check "the first session goes on after the second ends" 'kill -0 "$first" 2>/dev/null'
+  # Two projects at once: their VMs share the read-only toolchains (mise-store)
+  CWD="$W2"
+  as run bash -c 'node --version'
+  expect_in "another project runs at the same time, with the shared toolchains (read-only mise-store in two VMs)" "v24."
+  CWD="$W1"
+  wait "$first" 2>/dev/null
+  wait_for "the project VM to end with its last session" '! exists_container "agent-${S1}"' 20
+  check "the project VM is gone after its last session (removed, not left stopped)" '! exists_container "agent-${S1}"'
 }
 
 # ---------------------------------------------------------------------------

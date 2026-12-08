@@ -37,119 +37,163 @@ source "${_LIB_DIR}/cmd_traffic.zsh"
 source "${_LIB_DIR}/cmd_git.zsh"
 
 # ---------------------------------------------------------------------------
-# Help text
+# Help: `help` is the short version (what to type, everyday use last, as Homebrew does);
+# `man` is the whole reference.
 # ---------------------------------------------------------------------------
 _help() {
   cat >&2 <<'EOF'
+agent-shadow — coding agents in disposable Linux VMs, one per project
 
-  ╔══════════════════════════════════════════════════════════════╗
-  ║           agent-shadow — isolated AI coding agents           ║
-  ║  Sandboxed Host-Agnostic Distros, Orchestrated Workspaces   ║
-  ╚══════════════════════════════════════════════════════════════╝
+Usage: agent-shadow <command> [options]          All details: agent-shadow man
 
-USAGE
-  agent-shadow <command> [options]
+Set up (once):
+  init                         Build the image
+  register [dir]               Make a folder a project (--isolated: no direct internet)
+  tools use -g <tool>          Install for every project (mise names: claude, codex, agy, node@24…)
+
+In a project folder:
+  run [opts] <program>         Run a program in the project's VM; more terminals join the same VM
+  start [-p HOST:PORT]         Keep the VM running (dev servers, published ports)
+  connect                      Open a shell in it (alias: shell)
+  stop [--all]                 Stop the VM and every session in it
+  wash [--force]               Reset the project's /home/agent (logins, history)
+  git <args>                   Host git with the repo's hooks, editor and pager pinned off
+  egress <list|allow|watch>    Outbound approvals for --isolated projects
+  traffic [--all|--follow]     What the sessions connected to
+
+Housekeeping:
+  list                         Projects and what runs in each
+  unregister <dir>             Forget a project
+  doctor                       Check the setup
+  uninstall [--purge]          Remove containers, volumes and config
+  man                          The full manual
+  version                      Print the version
+
+Every day:
+  cd ~/my-app
+  agent-shadow run claude              your agent, in this project's VM
+  agent-shadow run bash                a shell next to it (another terminal)
+  mise use python@3.12                 inside a session: a version for this project only
+  agent-shadow tools upgrade claude    update an agent for every project
+  agent-shadow git push                push from your Mac
+EOF
+}
+
+_manual() {
+  cat <<'EOF'
+AGENT-SHADOW(1)                                                        agent-shadow manual
+
+NAME
+  agent-shadow — run coding agents (claude, codex, agy, opencode, bash) in disposable Linux VMs,
+  one per project: Apple container on macOS 26+, podman or docker on Linux.
+
+GETTING STARTED
+  agent-shadow init                       Build the image (once per Mac)
+  agent-shadow register ~/my-app          Make a folder a project (once per project)
+  agent-shadow tools use -g claude        Install an agent for every project (once)
+  cd ~/my-app && agent-shadow run claude  Run it; the first run asks you to log in, kept per project
+
+HOW A PROJECT RUNS
+  Each project runs in one VM (agent-<slug>). The first `run` starts it; more `run`s and `connect`
+  in the same project join it, and each program ends on its own. When the last one exits, the VM is
+  removed. `start` keeps it until `stop` (for dev servers and published ports).
+    /workspace      your project folder, read-write (the only thing shared with your Mac)
+    /home/agent     the project's own volume: logins, history, caches; kept until `wash`
+    /opt/mise       the toolchains, shared by every project, read-only in sessions
 
 COMMANDS
-  init        [opts]                       Build base image + seed mise volume (opts: --distro, --subnet, --force)
-  register    [dir] [opts]                 Register a workspace (opts: --distro, --isolated or --network, --subnet)
-  unregister  <dir>                        Remove a workspace from the registry
-  start       [dir] [opts]                 Start background container (keeps ports open)
-  connect     [dir] [-i|--network NAME]    Open shell in active container (alias: shell)
-  run         [opts] <agent> [args...]     Launch or attach to agent inside workspace
-  stop        [dir] [--all]                Stop active workspace container
-  wash        [dir] [--force]              Reset workspace agent state/memory (all-or-nothing)
-  tools       [opts] <mise-args...>        Run mise commands with write access to toolchains
-  list                                     List registered workspaces and what is running in each
-  traffic     [dir] [opts]                 Audit outbound network calls (opts: --all, --follow, --clear)
-  egress      [dir] <sub>                  Outbound approval for --isolated workspaces (list | allow <host> | revoke <host> | watch)
-  git         <git-args...>                Run host git with repo hooks, editor, pager… pinned (not a security boundary)
-  doctor                                   Health check (host OS, container engine, images, volumes)
-  uninstall   [--purge] [--yes]            Remove workspaces' containers/volumes and config (--purge: images, toolchains too)
-  version                                  Print version
-  help                                     Show this help
+  init        [--distro NAME] [--subnet CIDR] [--force]
+                Build the base image and the shared toolchain volume.
+  register    [dir] [--distro NAME] [--isolated | --network NAME] [--subnet CIDR]
+                Make a folder a project. Refuses /, $HOME and /Users.
+  unregister  <dir>
+                Forget a project; prints how to delete its /home/agent volume.
+  run         [opts] <program> [args…]
+                Run a program in the project of the current folder (or a parent). Arguments after
+                the program are its own: `run claude --resume`, `run bash -c 'make test'`.
+  start       [dir] [opts]
+                Start the project's VM in the background and keep it until `stop`.
+  connect     [dir] [-i | --network NAME]     (alias: shell)
+                Open a bash shell in the project's VM (offers to start it).
+  stop        [dir] [--all]
+                Stop the project's VM and every session in it; lists files that changed.
+  wash        [dir] [--force]
+                Reset the project's /home/agent: logins, agent memory, history. Keeps project files.
+  tools       [--distro NAME] [--stop] <mise args…>
+                Run mise with write access to the shared toolchains (see TOOLCHAINS).
+  list        Projects and what runs in each.
+  traffic     [dir] [--all] [--follow] [--clear]
+                Hosts the sessions connected to that aren't on the allowlist (--all: every one).
+  egress      [dir] list | allow <host> | revoke <host> | watch
+                Outbound approvals for --isolated projects (see EGRESS).
+  git         <git args…>
+                Host git with the repo's hooks, fsmonitor, editor, pager, credential helpers and
+                gpg program pinned to your own config. Not a safe way to work in an untrusted repo.
+  doctor      Check the host, container engine, images and volumes.
+  uninstall   [--purge] [--yes]
+                Remove the projects' containers and volumes and the config. --purge also removes
+                images, toolchains and shadow-net. Homebrew: run this before `brew uninstall`.
+  man         This manual.        version     Print the version.        help     The short help.
 
-DISTROS (this release)
-  ubuntu24  (default)   ubuntu:24.04   shared volume: mise-store
-  ubuntu26              ubuntu:26.04   shared volume: mise-store
-
-TOOLS (WRITE-GATED PASS-THROUGH TO MISE)
-  tools use -g node@24          Install & pin global default toolchain
-  tools install python@3.12     Install runtime or tool via mise
-  tools ls                      List all installed tools
-  tools upgrade [tool]          Upgrade tools
-  tools uninstall <tool>        Remove a tool from shared store
-  tools exec <tool> -- <cmd>    Run a command with a tool (= mise exec)
-  tools --stop use -g <tool>    Stop running sessions first (asked interactively otherwise)
-
-REGISTER OPTIONS
-  -d, --distro NAME       Set base distro (default: ubuntu24)
-  -i, --isolated          Use the workspace-managed internal network
-      --subnet CIDR       Custom network CIDR (e.g. 192.168.120.0/24 or 172.25.0.0/16)
-      --network NAME      Attach to a custom network (cannot combine with --isolated)
-
-RUN OPTIONS
-  -d, --distro NAME       Override distro for this session
-  -i, --isolated          Use the workspace-managed internal network for this session
-      --network NAME      Override network (cannot combine with --isolated)
-  -p, --publish H:C       Bind a port (always locked to 127.0.0.1)
-      --env KEY[=VALUE]   Pass an environment variable (repeatable)
-      --env-file FILE     Load environment variables from a file
+RUN AND START OPTIONS (before the program name)
+  -d, --distro NAME       Distro of the VM (ubuntu24, ubuntu26)
+  -i, --isolated          The project's internal network: no direct internet, through the proxy
+      --network NAME      Another network (not with --isolated)
+  -p, --publish H:C       Publish a port, always on 127.0.0.1 only
+      --env KEY[=VALUE]   An environment variable for this session (repeatable)
+      --env-file FILE     Environment variables from a file
       --cpus N            CPU limit (default: 4)
   -m, --memory SIZE       Memory limit (default: 4g)
+  -p, --cpus, --memory and --distro shape the VM: they apply when it starts, not when joining it.
 
-COMMON WORKFLOWS
-  1. Safe AI Coding Agent:
-       agent-shadow register ~/my-app
-       agent-shadow tools use -g node@24
-       agent-shadow tools use -g npm:@anthropic-ai/claude-code
-       agent-shadow run claude
-       agent-shadow traffic
+TOOLCHAINS
+  On the Mac, for every project (`tools` passes its arguments to mise; names from `mise registry`):
+    agent-shadow tools use -g claude            install and put on PATH (also codex, agy, opencode)
+    agent-shadow tools use -g node@24           runtimes the same way
+    agent-shadow tools upgrade claude           update
+    agent-shadow tools ls | uninstall <tool>
+  `tools` stops running sessions first (it asks; --stop skips the question).
+  Inside a session, for this project only:
+    mise use python@3.11                        uses the shared version if there is one,
+                                                otherwise installs it into this project
+  `mise use -g` and `mise upgrade` are refused in a session: they would change every project.
+  Agents can't update themselves in a session; Claude Code's updater is turned off.
 
-  2. Interactive Sandbox Shell:
-       agent-shadow run bash
+EGRESS (--isolated projects)
+  Isolated projects have no direct internet. HTTP(S) goes through a per-project proxy
+  (shadow-proxy-<slug>) with a deny-by-default allowlist: built-in registries and LLM APIs,
+  ~/.config/agent-shadow/allowlist, and your approvals. During `run`, a denied host opens an
+  Allow/Deny dialog on macOS (30 s, then Deny); Allow applies to this project only.
+    agent-shadow egress list                 what is allowed: your approvals, your allowlist, the built-in hosts
+    agent-shadow egress allow api.stripe.com approve without a dialog
+    agent-shadow egress watch                dialogs for start/connect sessions
 
-  3. Persistent Background Server (open http://localhost:3000 on Mac):
-       agent-shadow start -p 3000:3000
-       agent-shadow connect
-       agent-shadow stop
+FILES THAT CAN RUN CODE ON YOUR MAC
+  After every run/connect session (and on stop after start), agent-shadow warns when git hooks,
+  .git/config, .envrc, .vscode/tasks.json, package.json, Makefile, CI workflows and similar were
+  added, changed or removed. Add your own globs, one per line, to ~/.config/agent-shadow/watch.
+  Commit from the Mac without running repo hooks: agent-shadow git commit -m "…"
 
-  4. Resetting Agent State / Memory (keep project files):
-       agent-shadow wash
-
-  5. Polyglot Tool Management (mise pass-through):
-       agent-shadow tools install node@24 python@3.14
-       agent-shadow tools ls
-
-CUSTOMISATION
-  Append extra Containerfile instructions per distro before WORKDIR /workspace:
+CUSTOMISING THE IMAGE
+  Extra Containerfile lines per distro, inserted before WORKDIR /workspace:
     ~/.config/agent-shadow/Dockerfile.<distro>.append
+  `run` warns when the image is out of date; `agent-shadow init` rebuilds it.
 
-EGRESS APPROVAL (--isolated workspaces)
-  Isolated workspaces have no direct internet. All HTTP(S) goes through a
-  per-workspace proxy (shadow-proxy-<slug>) with a deny-by-default allowlist
-  (built-in registries/LLM APIs + ~/.config/agent-shadow/allowlist + approvals).
-  During `run`, a denied host opens a macOS Allow/Deny dialog (30s -> Deny);
-  Allow applies to this workspace only - then ask the agent to retry.
-    agent-shadow egress list                 Show approvals and proxy status
-    agent-shadow egress allow api.stripe.com Approve without a dialog
-    agent-shadow egress watch                Dialogs for start/connect sessions
+DISTROS
+  ubuntu24 (default)   ubuntu:24.04        ubuntu26   ubuntu:26.04
 
-WORKSPACE INTEGRITY (files that can run code on your Mac)
-  After every run/connect session (and on stop after start), agent-shadow warns
-  if git hooks, .git/config, .envrc, .vscode/tasks.json, package.json, Makefile,
-  CI workflows, etc. were added, modified, or removed. Add your own globs, one
-  per line, to:
-    ~/.config/agent-shadow/watch          (e.g. pyproject.toml, gradlew)
-  Commit from the host without running repo-controlled hooks:
-    agent-shadow git commit -m "…"
-
-SESSION PERSISTENCE
-  Agent session state (--resume IDs, auth tokens, shell history) persists across
-  container restarts. /home/agent inside the container is a named volume (home-<slug>)
-  that survives `--rm`. Each registered workspace has its own isolated /home/agent.
-
+MORE
+  README.md, docs/SECURITY.md and docs/TESTING.md in https://github.com/hdandekar/agent-shadow
 EOF
+}
+
+# `man`: through a pager at a terminal, like man(1)
+_man() {
+  if [[ -t 1 ]] && command -v "${${PAGER:-less}%% *}" >/dev/null 2>&1; then
+    _manual | ${=PAGER:-less}
+  else
+    _manual
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -177,6 +221,7 @@ main() {
     uninstall)         cmd_uninstall   "$@" ;;
     version|--version|-v)
                        print "agent-shadow ${AGENT_SHADOW_VERSION}" ;;
+    man)               _man ;;
     help|--help|-h)    _help ;;
     *)
       _err "Unknown command: ${cmd}"

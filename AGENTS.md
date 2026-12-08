@@ -23,6 +23,7 @@ A `#!/usr/bin/env zsh` CLI (`bin/agent-shadow` and `lib/agent-shadow/*.zsh`), a 
    - **Toolchains (`mise-store` volume):** Mounted read-only at `/opt/mise` during `agent-shadow run`. Gated read-write access during `agent-shadow tools`.
    - **Workspace State (`home-<slug>` volume):** Mounted persistent at `/home/agent` per registered project (sessions run as non-root `agent`). Holds agent session IDs, memories, tokens, bash history, and `~/.m2` caches across container terminations.
    - **Workspace Files:** Host directory bind-mounted at `/workspace` with relative subdirectory tracking.
+   - **One VM per workspace (`agent-<slug>`):** Apple `container` attaches a writable named volume to one VM at a time, so every `run`/`connect` of a workspace joins its one project VM (never a second VM per program). The VM's session tracking (keeper and session scripts in `session.zsh`: PID files inside the VM, plain `sh`, no `flock` — macOS has none; a session started in the very second the VM closes is told to run again, nothing more) decides when it ends; never count sessions on the host. Volumes stay disk images (not virtiofs folders): faster, and nothing a session installs lands on the Mac. `mise-store` stays shared by all workspaces, read-only in sessions.
 
 4. **Security & Guardrails:**
    - Shared user-defined network `shadow-net` by default; dedicated `shadow-<slug>-net` per workspace with `--isolated`.

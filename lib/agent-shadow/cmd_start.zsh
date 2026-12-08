@@ -27,9 +27,12 @@ cmd_start() {
   _image_exists "$tag" || \
     _die "Base image '${tag}' not found.\n  Run 'agent-shadow init --distro ${distro}' first to build it."
 
-  if _container_names | grep -xF -- "$cname" >/dev/null; then
+  if _vm_running "$cname"; then
     _require_same_network "$cname" "$net" "Stop it and start again:  agent-shadow stop ${slug}"
-    _ok "Workspace container '${cname}' is already running."
+    # A VM started by `run` ends with its last session: from now on keep it until `stop`
+    _vm_keep "$cname"
+    _integrity_save "$slug" "$workspace_root"
+    _ok "Workspace container '${cname}' is already running; it stays until 'agent-shadow stop'."
     _info "Connect to it with:  agent-shadow connect"
     _info "Stop it with:        agent-shadow stop"
     return 0
@@ -44,7 +47,7 @@ cmd_start() {
   _info "Home vol  : home-${slug} → /home/agent"
 
   _session_container_args "$cname" "$net" "$workspace_root" "$slug" "$distro" /workspace
-  local -a run_args=(--detach "${reply[@]}")
+  local -a run_args=("${reply[@]}")
 
   local egress_active=0
   if _egress_is_isolated "$net" "$slug" && _egress_check_internal "$net" "$slug"; then
@@ -54,7 +57,7 @@ cmd_start() {
   fi
 
   _integrity_save "$slug" "$workspace_root"   # baseline for the change check in `stop`
-  _run run "${run_args[@]}" "$tag" /bin/bash -c "trap : TERM INT; sleep infinity & wait"
+  _vm_create 1 "$tag" "${run_args[@]}"
   _ok "Workspace container '${cname}' started in background."
   _info "Connect anytime with: agent-shadow connect"
   _info "Run agents with:      agent-shadow run <agent>"

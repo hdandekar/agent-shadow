@@ -1,6 +1,6 @@
 # cmd_run.zsh — `agent-shadow run [opts] <agent> [args…]`
-# Runs the agent in a new container for the workspace of the current folder, or attaches to the
-# workspace's running container (`start`, or another `run` of the same agent).
+# Runs a program in the project VM of the workspace of the current folder (agent-<slug>): joins it
+# when it runs (another session, or `start`), starts it otherwise. See "The project VM" in session.zsh.
 
 cmd_run() {
   _session_reset
@@ -26,9 +26,6 @@ cmd_run() {
   # `run` starts a program; versions are chosen when installing it
   [[ "$agent" == *@* && "$agent" != */* ]] && \
     _die "'${agent}' looks like a tool version: run takes the program's name.\n  Run it:     agent-shadow run ${agent%%@*}\n  Pick the version with: agent-shadow tools use -g ${agent}"
-  # Container names allow only [a-z0-9-]: derive the name part from the program's basename
-  local agent_id="${${agent:t}:l}"
-  agent_id="${${agent_id//[^a-z0-9]/-}:-agent}"
 
   # Find the registered workspace from $PWD upward. Resolve symlinks: register stores ${dir:A}.
   local cwd="${PWD:A}"
@@ -54,16 +51,15 @@ cmd_run() {
   local -a env_args=("${reply[@]}")
   _ensure_container_system
 
-  # Attach to the workspace's running container, if any. It is only reused if it is on exactly
-  # the requested network (shared vs --isolated): otherwise this session would get that access.
-  local target="" fix=""
-  if _container_names | grep -xF -- "agent-${slug}" >/dev/null; then
-    target="agent-${slug}"; fix="Stop it and run again:  agent-shadow stop ${slug}"
-  elif _container_names | grep -xF -- "agent-${agent_id}-${slug}" >/dev/null; then
-    target="agent-${agent_id}-${slug}"
-    fix="Exit the other 'agent-shadow run ${agent}' session in this workspace (or: ${AGENT_ENGINE} stop ${target}), then run again."
+  # Every session of a workspace runs in its one project VM (see "The project VM" in session.zsh).
+  # A running one is only joined if it is on exactly the requested network (shared vs --isolated):
+  # otherwise this session would get that access.
+  local cname; cname="$(_vm_name "$slug")"
+  local joining=0
+  if _vm_running "$cname"; then
+    _require_same_network "$cname" "$net" "Stop it and run again:  agent-shadow stop ${slug}"
+    joining=1
   fi
-  [[ -n "$target" ]] && _require_same_network "$target" "$net" "$fix"
 
   # Egress approval proxy for isolated workspaces (shadow-<slug>-net, --internal)
   local -a egress_env=()
@@ -74,40 +70,54 @@ cmd_run() {
     egress_active=1
   fi
 
-  if [[ -n "$target" ]]; then
-    _heading "agent-shadow run (attaching to ${target})"
-    _info "Executing: ${shown//\%/%%}"   # %% so print -P shows % literally
-    local -a exec_args=(--interactive "${tty_arg[@]}" --workdir "$container_cwd" --env "TERM=${TERM:-xterm-256color}")
-    exec_args+=("${env_args[@]}" "${egress_env[@]}")
-    _egress_session_run "$egress_active" "$slug" \
-      _integrity_run "$workspace_root" _run exec "${exec_args[@]}" "$target" /usr/local/bin/as-agent "${exec_cmd[@]}"
-    return $?
+  local -a vm_args=()
+  if (( joining )); then
+    _heading "agent-shadow run (attaching to ${cname})"
+    # These shape the VM itself, so they only apply when it starts
+    local -a fixed=()
+    (( ${#S_PUBLISH} )) && fixed+=(--publish)
+    [[ "$S_CPUS" != "$DEFAULT_CPUS" ]] && fixed+=(--cpus)
+    [[ "$S_MEMORY" != "$DEFAULT_MEMORY" ]] && fixed+=(--memory)
+    [[ -n "$S_DISTRO" ]] && fixed+=(--distro)
+    (( ${#fixed} )) && _warn "${(j:, :)fixed} only apply when the project VM starts; it is already running. To change them: exit its sessions (or: agent-shadow stop ${slug}), then run again."
+  else
+    _image_exists "$tag" || \
+      _die "Base image '${tag}' not found.\n  Run 'agent-shadow init --distro ${distro}' first to build it."
+    _image_warn_if_stale "$distro" "$tag"
+
+    _heading "agent-shadow run"
+    _info "Agent     : ${agent}"
+    _info "Image     : ${tag}"
+    _info "Workspace : ${workspace_root} → /workspace"
+    _info "CWD inside: ${container_cwd}"
+    _info "Network   : ${net}"
+    (( egress_active )) && _info "Egress    : approval proxy (denied hosts open an Allow/Deny dialog)"
+    _info "Home vol  : home-${slug} → /home/agent (rw)"
+    _info "Mise vol  : ${MISE_VOLUME[$distro]} → /opt/mise (ro)"
+    _info "VM        : ${cname} (shared by this workspace's sessions; ends with the last one)"
+
+    # --env/--env-file go to this session only (on exec), not into the shared VM
+    _session_container_args "$cname" "$net" "$workspace_root" "$slug" "$distro" /workspace 0
+    vm_args=("${reply[@]}" "${egress_env[@]}")
+    _eng_rm -f "$cname"                   # a stopped one with the same name
+    _info "Starting sandbox container…"   # the VM boot is silent and takes a few seconds
+    _vm_create 0 "$tag" "${vm_args[@]}" || _die "Could not start the project VM '${cname}'."
   fi
-
-  _image_exists "$tag" || \
-    _die "Base image '${tag}' not found.\n  Run 'agent-shadow init --distro ${distro}' first to build it."
-  _image_warn_if_stale "$distro" "$tag"
-
-  _heading "agent-shadow run"
-  _info "Agent     : ${agent}"
-  _info "Image     : ${tag}"
-  _info "Workspace : ${workspace_root} → /workspace"
-  _info "CWD inside: ${container_cwd}"
-  _info "Network   : ${net}"
-  (( egress_active )) && _info "Egress    : approval proxy (denied hosts open an Allow/Deny dialog)"
-  _info "Home vol  : home-${slug} → /home/agent (rw)"
-  _info "Mise vol  : ${MISE_VOLUME[$distro]} → /opt/mise (ro)"
-
-  _session_container_args "agent-${agent_id}-${slug}" "$net" "$workspace_root" "$slug" "$distro" "$container_cwd"
-  local -a run_args=(--rm --interactive "${tty_arg[@]}" "${reply[@]}" "${egress_env[@]}")
 
   # Non-interactive commands (`run bash -c …`) get live egress progress lines;
   # interactive agents/shells don't (they would garble a full-screen UI).
   [[ "$agent" == bash && "${extra_args[1]:-}" == -c ]] && EGRESS_LIVE=1
-  _info "Starting sandbox container…"   # the VM boot is silent and takes a few seconds
+  _info "Executing: ${shown//\%/%%}"   # %% so print -P shows % literally
+
+  local -a exec_args=(--interactive "${tty_arg[@]}" --workdir "$container_cwd" --env "TERM=${TERM:-xterm-256color}")
+  exec_args+=("${env_args[@]}" "${egress_env[@]}")
+  _vm_session_cmd "${exec_cmd[@]}"
+  # Isolated: after the last session, wait for the VM to end so its egress proxy stops too.
+  local wait_s=0
+  (( egress_active )) && wait_s=10
 
   # Warn on exit if files that can run code on the host changed; for isolated workspaces,
   # watch the proxy for hosts needing approval.
   _egress_session_run "$egress_active" "$slug" \
-    _integrity_run "$workspace_root" _run run "${run_args[@]}" "$tag" "${exec_cmd[@]}"
+    _integrity_run "$workspace_root" _vm_exec_session "$wait_s" "$cname" "${exec_args[@]}" "$cname" "${reply[@]}"
 }

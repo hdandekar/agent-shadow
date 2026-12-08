@@ -53,9 +53,30 @@ m egress-validator-open unit lib/agent-shadow/egress.zsh \
 m proxy-default-allow-unit unit lib/agent-shadow/egress.zsh \
   'FilterDefaultDeny Yes' 'FilterDefaultDeny No' "the proxy allows every host"
 
+m vm-ignores-sessions unit lib/agent-shadow/session.zsh \
+  '    if [ -d "/proc/${f##*/}" ] || kill -0 "${f##*/}" 2>/dev/null; then busy=1; else rm -f "$f"; fi' '    rm -f "$f"' \
+  "the VM ends while sessions still run"
+m vm-session-while-closing unit lib/agent-shadow/session.zsh \
+  'if [ -e "$d/closing" ]; then' 'if false; then' \
+  "a session starts in a VM that is shutting down (and dies with it, without a word)"
+m vm-run-kept unit lib/agent-shadow/session.zsh \
+  'local -a mode=() rm=(--rm)' 'local -a mode=() rm=()' \
+  "VMs started by run are left behind after their last session"
+
+m mise-global-in-session unit lib/agent-shadow/image/profile.sh \
+  'for a in "$@"; do case "$a" in -g|--global) global=1 ;; esac; done' 'true' \
+  "a session changes the shared toolchains of every project (mise use -g)"
+m mise-upgrade-in-session unit lib/agent-shadow/image/profile.sh \
+  '    upgrade|up|prune|self-update) shared=1 ;;' '    prune|self-update) shared=1 ;;' \
+  "mise upgrade in a session fails read-only instead of naming agent-shadow tools upgrade"
+
 m egress-list-hides-builtins unit lib/agent-shadow/egress.zsh \
   '      print -rl -- "${DEFAULT_ALLOWLIST[@]/#/  }" >&2' '      true' \
   "egress list shows only a count of the built-in allowlist, not what is allowed"
+m env-unset-crashes unit lib/agent-shadow/session.zsh \
+  '    elif (( ${(P)+item} )); then reply+=(--env "${item}=${(P)item}")' \
+  '    else reply+=(--env "${item}=${(P)item}")' \
+  "--env KEY for a variable not set on the host stops run with 'parameter not set'"
 
 m install-uses-cwd unit install.sh \
   $'if ! [[ -f "$SCRIPT_PATH" && "${SCRIPT_PATH:t}" == install.sh && -f "${SCRIPT_PATH:A:h}/bin/agent-shadow" ]]; then' \
@@ -113,6 +134,9 @@ m stop-skips-change-check mac:lifecycle lib/agent-shadow/cmd_stop.zsh \
   $'  _ok "Stopped workspace container \'${cname}\'."\n  _integrity_check_saved "$slug" "$workspace_root"' \
   $'  _ok "Stopped workspace container \'${cname}\'."' \
   "stop no longer reports files changed since start"
+m second-program-new-vm mac:run lib/agent-shadow/cmd_run.zsh \
+  '  if _vm_running "$cname"; then' '  if false; then' \
+  "a second program in a workspace boots its own VM and fails on home-<slug>"
 m reuse-unchecked mac:network lib/agent-shadow/egress.zsh \
   '  _container_only_on "$cname" "$net" && return 0' '  return 0' \
   "run/connect reuse a container that is on another network"
@@ -152,9 +176,9 @@ m env-file-ignored mac:run lib/agent-shadow/session.zsh \
 m publish-all-interfaces mac:lifecycle lib/agent-shadow/session.zsh \
   '    a+=(--publish "127.0.0.1:${host_port}:${container_port}")' '    a+=(--publish "$pub")' \
   "the address given with -p (e.g. 0.0.0.0) is passed through instead of 127.0.0.1 (needs an address on en0/en1)"
-m attach-drops-env mac:lifecycle lib/agent-shadow/cmd_run.zsh \
-  '    exec_args+=("${env_args[@]}" "${egress_env[@]}")' '    exec_args+=("${egress_env[@]}")' \
-  "--env/--env-file are dropped when run attaches to a running container"
+m attach-drops-env mac:run,lifecycle lib/agent-shadow/cmd_run.zsh \
+  '  exec_args+=("${env_args[@]}" "${egress_env[@]}")' '  exec_args+=("${egress_env[@]}")' \
+  "--env/--env-file never reach the session (they only go to the exec, not into the shared VM)"
 m traffic-own-matcher mac:traffic lib/agent-shadow/cmd_traffic.zsh \
   '_traffic_known() { _allowlist_match "$1" "${eres[@]}"; }' \
   '_traffic_known() { local p; for p in "${DEFAULT_ALLOWLIST[@]}" ${(f)"$(_egress_read_list "$ALLOWLIST_FILE")"}; do [[ "${1%:*}" == $~p ]] && return 0; done; return 1; }' \
@@ -171,14 +195,11 @@ m uninstall-unscoped mac:uninstall lib/agent-shadow/cmd_uninstall.zsh \
   '  for c in ${(f)"$(_container_names)"}; do [[ "$c" == agent-* ]] && cnames+=("$c"); done' \
   "uninstall removes other tools' agent-* containers"
 
-m run-unsafe-container-name mac:run lib/agent-shadow/cmd_run.zsh \
-  '  agent_id="${${agent_id//[^a-z0-9]/-}:-agent}"' '  true' \
-  "a program name with '@' or '.' becomes an invalid container name"
 m prompt-no-workspace mac:run lib/agent-shadow/session.zsh \
   '  a+=(--env "AGENT_SHADOW_WORKSPACE=${slug}")' '  true' \
   "run and start no longer pass the workspace name the prompt shows"
-m run-keeps-container mac:run lib/agent-shadow/cmd_run.zsh \
-  '  local -a run_args=(--rm --interactive' '  local -a run_args=(--interactive' \
+m run-keeps-container mac:run lib/agent-shadow/session.zsh \
+  'local -a mode=() rm=(--rm)' 'local -a mode=() rm=()' \
   "run leaves its container behind after the program exits"
 m owner-first-match unit lib/agent-shadow/helpers.zsh \
   '    (( ${#slug} > ${#best} )) || continue' '    [[ -z "$best" ]] || continue' \
@@ -194,13 +215,9 @@ m traffic-awk-buffered mac:traffic lib/agent-shadow/image/traffic-monitor.sh \
 m prompt-missing mac:run lib/agent-shadow/image/profile.sh \
   "    *i*) PS1=" "    *i*) _PS1=" \
   "interactive shells get Ubuntu's plain prompt instead of the agent-shadow one"
-m runs-as-root mac:run lib/agent-shadow/image/entrypoint.sh \
-  'exec /usr/local/bin/as-agent "$@"' 'exec "$@"' \
+m runs-as-root mac:run,lifecycle lib/agent-shadow/session.zsh \
+  'exec "${AGENT_SHADOW_AS_AGENT:-/usr/local/bin/as-agent}" "$@"' 'exec "$@"' \
   "sessions run as root instead of the non-root 'agent' user"
-m attach-runs-as-root mac:lifecycle lib/agent-shadow/cmd_run.zsh \
-  '      _integrity_run "$workspace_root" _run exec "${exec_args[@]}" "$target" /usr/local/bin/as-agent "${exec_cmd[@]}"' \
-  '      _integrity_run "$workspace_root" _run exec "${exec_args[@]}" "$target" "${exec_cmd[@]}"' \
-  "run attaching to a running container runs as root instead of 'agent'"
 
 
 # ---------------------------------------------------------------------------

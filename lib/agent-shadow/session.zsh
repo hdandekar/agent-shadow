@@ -41,7 +41,9 @@ _session_env_args() {
   local item file line
   reply=()
   for item in "${S_ENV[@]}"; do
-    if [[ "$item" == *=* ]]; then reply+=(--env "$item"); else reply+=(--env "${item}=${(P)item}"); fi
+    if [[ "$item" == *=* ]]; then reply+=(--env "$item")
+    elif (( ${(P)+item} )); then reply+=(--env "${item}=${(P)item}")
+    fi   # --env KEY that isn't set on the host is left out, as with docker run -e KEY
   done
   for file in "${S_ENV_FILES[@]}"; do
     [[ -f "$file" ]] || _die "Environment file not found: ${file}"
@@ -53,11 +55,12 @@ _session_env_args() {
   done
 }
 
-# _session_container_args <name> <network> <root> <slug> <distro> <workdir> : the arguments every
-# new workspace container gets (sets reply). Published ports are always bound to the Mac's
-# 127.0.0.1, whatever address was given.
+# _session_container_args <name> <network> <root> <slug> <distro> <workdir> [with-env:1|0] : the
+# arguments every new workspace container gets (sets reply). With 0, --env/--env-file stay out of the
+# container: a project VM started by `run` is shared, so they go to that session only (on exec).
+# Published ports are always bound to the Mac's 127.0.0.1, whatever address was given.
 _session_container_args() {
-  local name="$1" net="$2" root="$3" slug="$4" distro="$5" workdir="$6"
+  local name="$1" net="$2" root="$3" slug="$4" distro="$5" workdir="$6" with_env="${7:-1}"
   local -a a=(
     --name "$name"
     --network "$net"
@@ -75,8 +78,13 @@ _session_container_args() {
   [[ -n "$git_email" ]] && a+=(--env "GIT_FALLBACK_EMAIL=${git_email}")
   # /home/agent/.local/bin last: user-level installs (pip --user, uv tool, install scripts) live in the
   # persistent /home/agent volume and should be found next session, without shadowing system tools.
-  a+=(--env "PATH=/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/home/agent/.local/bin")
+  # mise, its own way: shared versions from the read-only store, anything else installed for this
+  # project into its /home/agent volume (see image/profile.sh).
+  a+=(--env "PATH=/home/agent/.local/share/mise/shims:/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/home/agent/.local/bin")
+  a+=(--env "MISE_DATA_DIR=/home/agent/.local/share/mise" --env "MISE_SHARED_INSTALL_DIRS=/opt/mise/installs")
   a+=(--env "MISE_GLOBAL_CONFIG_FILE=/opt/mise/config.toml" --env "TERM=${TERM:-xterm-256color}")
+  # Agents can't update themselves here (the store is read-only): `agent-shadow tools upgrade <agent>`
+  a+=(--env "DISABLE_AUTOUPDATER=1")
   a+=(--env "AGENT_SHADOW_WORKSPACE=${slug}")   # shown in the shell prompt (profile.sh)
   local pub host_port container_port
   for pub in "${S_PUBLISH[@]}"; do
@@ -89,6 +97,104 @@ _session_container_args() {
   done
   _eng_session_args
   a+=("${reply[@]}")
-  _session_env_args
+  reply=()
+  (( with_env )) && _session_env_args
   reply=("${a[@]}" "${reply[@]}")
+}
+
+# ---------------------------------------------------------------------------
+# The project VM: one container per workspace (agent-<slug>), shared by all its sessions.
+#
+# Apple `container` runs each container in its own VM and attaches a named volume to one VM
+# at a time, so two VMs of one workspace would fight over home-<slug> ("The storage device
+# attachment is invalid"). So every `run`/`connect` of a workspace runs in that workspace's one
+# VM, whichever program started it, and the VM ends when its last session does (unless `start`
+# made it a background VM, kept until `stop`).
+#
+# The VM tracks its own sessions (plain sh inside the VM; nothing is counted on the Mac):
+#   - session (`exec`): writes sessions/<its PID> and execs the program as 'agent', so the PID is the
+#     program's for its whole life. Only that program counts: a process it leaves running doesn't
+#     keep the VM (servers that should outlive a session: `start`).
+#   - keeper (the VM's main process): every second drops entries whose process is gone. Once a
+#     session has started and none is left, and there is no keep file (`start`), it exits and --rm
+#     removes the VM.
+# A session started in the very second the last one ends may find the VM closing: it says so and
+# you run again. That is all the handling it gets. The scripts are passed on the command line, not
+# baked into the image: no rebuild needed.
+# ---------------------------------------------------------------------------
+typeset -g VM_KEEPER_SH='d="${AGENT_SHADOW_RUNDIR:-/tmp/.agent-shadow}"
+mkdir -p "$d/sessions" && chmod 777 "$d" "$d/sessions" || exit 1
+[ "${1:-}" = keep ] && : > "$d/keep"
+trap "exit 0" TERM INT
+t=0
+while :; do
+  sleep 1 & wait $!
+  t=$((t + 1))
+  [ -d "$d/sessions" ] || exit 0          # run dir removed: nothing left to keep
+  [ -e "$d/keep" ] && continue
+  [ -e "$d/started" ] || [ "$t" -ge "${AGENT_SHADOW_STARTUP:-60}" ] || continue
+  busy=0
+  for f in "$d"/sessions/*; do
+    [ -e "$f" ] || continue
+    if [ -d "/proc/${f##*/}" ] || kill -0 "${f##*/}" 2>/dev/null; then busy=1; else rm -f "$f"; fi
+  done
+  [ "$busy" = 1 ] && continue
+  : > "$d/closing"
+  exit 0
+done'
+
+typeset -g VM_SESSION_SH='d="${AGENT_SHADOW_RUNDIR:-/tmp/.agent-shadow}"
+i=0
+while [ ! -d "$d/sessions" ]; do             # a VM that has just been created
+  i=$((i + 1))
+  if [ "$i" -gt 50 ]; then
+    echo "agent-shadow: this project VM does not track sessions (from an earlier version?). Stop it (agent-shadow stop) and run again." >&2
+    exit 75
+  fi
+  sleep 0.2
+done
+if [ -e "$d/closing" ]; then
+  echo "agent-shadow: this project VM was just closing. Run the command again." >&2
+  exit 75
+fi
+: > "$d/sessions/$$" && : > "$d/started" || exit 75
+exec "${AGENT_SHADOW_AS_AGENT:-/usr/local/bin/as-agent}" "$@"'
+
+_vm_name()    { print -r -- "agent-$1"; }
+_vm_running() { _container_names | grep -xF -- "$1" >/dev/null; }
+
+# _vm_wait_gone <name> <seconds> : wait until the VM no longer runs (0 if it is gone)
+_vm_wait_gone() {
+  local name="$1" i
+  for (( i = 0; i < $2 * 2; i++ )); do
+    _vm_running "$name" || return 0
+    sleep 0.5
+  done
+  ! _vm_running "$name"
+}
+
+# _vm_create <keep:0|1> <tag> <container args…> : start the project VM in the background.
+# keep=0 (run/connect): removed when its last session ends. keep=1 (start): kept until `stop`.
+_vm_create() {
+  local keep="$1" tag="$2"; shift 2
+  local -a mode=() rm=(--rm)
+  (( keep )) && { mode=(keep); rm=(); }
+  _run run --detach "${rm[@]}" "$@" "$tag" /bin/sh -c "$VM_KEEPER_SH" agent-shadow-keeper "${mode[@]}" >/dev/null
+}
+
+# _vm_keep <name> : make a running VM a background one, kept until `stop`
+_vm_keep() { _eng exec "$1" /bin/sh -c ': > "${AGENT_SHADOW_RUNDIR:-/tmp/.agent-shadow}/keep"' >/dev/null 2>&1 || true; }
+
+# _vm_session_cmd <program> [args…] : the command for `exec` that runs a session (sets reply)
+_vm_session_cmd() { reply=(/bin/sh -c "$VM_SESSION_SH" agent-shadow-session "$@"); }
+
+# _vm_exec_session <wait-seconds> <name> <exec args…> : run a session, keep its exit code; then wait
+# up to <wait-seconds> for VM <name> to end (if that was its last session), so the egress proxy can
+# stop too.
+_vm_exec_session() {
+  local wait_s="$1" name="$2"; shift 2
+  local rc=0
+  _run exec "$@" || rc=$?
+  (( wait_s > 0 )) && { _vm_wait_gone "$name" "$wait_s" || true; }
+  return $rc
 }

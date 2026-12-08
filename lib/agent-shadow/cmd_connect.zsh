@@ -62,6 +62,8 @@ cmd_connect() {
   [[ -t 0 ]] && tty_arg=(--tty)
 
   _heading "Connecting to ${cname}"
+  # A session like any `run`: the VM doesn't end under it (see "The project VM" in session.zsh)
+  _vm_session_cmd /bin/bash --login
   _integrity_run "$workspace_root" \
-    _run exec --interactive "${tty_arg[@]}" --env "TERM=${TERM:-xterm-256color}" "$cname" /usr/local/bin/as-agent /bin/bash --login
+    _run exec --interactive "${tty_arg[@]}" --env "TERM=${TERM:-xterm-256color}" "$cname" "${reply[@]}"
 }

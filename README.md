@@ -67,8 +67,7 @@ agent-shadow init
 agent-shadow register ~/work/my-app
 
 # 3. Once per Mac: install the tools the sessions should have.
-agent-shadow tools use -g node@24
-agent-shadow tools use -g npm:@anthropic-ai/claude-code
+agent-shadow tools use -g claude
 
 # 4. Every time: run the agent from the project folder (or any folder below it).
 cd ~/work/my-app
@@ -82,19 +81,27 @@ project. Prefer an API key? `agent-shadow run --env ANTHROPIC_API_KEY claude` pa
 
 ### Installing the agents
 
-`tools` passes its arguments to [mise](https://mise.jdx.dev), so anything mise can install works. Install with
-`tools use -g NAME@VERSION`, then start the program **by its name**:
+`tools` passes its arguments to [mise](https://mise.jdx.dev), so anything mise can install works, under mise's
+own names (`mise registry` lists them). Install with `tools use -g NAME`, then start the program **by its name**:
 
-| Agent | Install once | Run |
-| :--- | :--- | :--- |
-| Claude Code | `agent-shadow tools use -g npm:@anthropic-ai/claude-code` | `agent-shadow run claude` |
-| Codex | `agent-shadow tools use -g npm:@openai/codex` | `agent-shadow run codex` |
-| Antigravity | `agent-shadow tools use -g agy@latest` | `agent-shadow run agy` |
-| opencode | `agent-shadow tools use -g npm:opencode-ai` | `agent-shadow run opencode` |
-| a shell | nothing | `agent-shadow run bash` |
+| Agent | Install once | Run | Update |
+| :--- | :--- | :--- | :--- |
+| Claude Code | `agent-shadow tools use -g claude` | `agent-shadow run claude` | `agent-shadow tools upgrade claude` |
+| Codex | `agent-shadow tools use -g codex` | `agent-shadow run codex` | `agent-shadow tools upgrade codex` |
+| Antigravity | `agent-shadow tools use -g agy` | `agent-shadow run agy` | `agent-shadow tools upgrade agy` |
+| opencode | `agent-shadow tools use -g opencode` | `agent-shadow run opencode` | `agent-shadow tools upgrade opencode` |
+| a shell | nothing | `agent-shadow run bash` | |
 
-The `npm:` ones need Node first (`agent-shadow tools use -g node@24`). Use `use -g`, not `install`:
-`install` only downloads, while `use -g` also puts the tool on `PATH` in every session.
+Claude Code, Codex and Antigravity are single programs; opencode comes from npm, so it needs Node first
+(`agent-shadow tools use -g node@24`). Use `use -g`, not `install`: `install` only downloads, while `use -g` also
+puts the tool on `PATH` in every session.
+
+Agents can't update themselves in a session (the tools are read-only there), so agent-shadow turns off Claude
+Code's own updater. When an agent suggests `mise upgrade claude`, run `agent-shadow tools upgrade claude` on the
+Mac instead; typing the mise command in a session says the same.
+
+Installed Claude Code as `npm:@anthropic-ai/claude-code` with an earlier version of these instructions? Switch
+once: `agent-shadow tools uninstall npm:@anthropic-ai/claude-code`, then `agent-shadow tools use -g claude`.
 
 ---
 
@@ -113,7 +120,9 @@ agent-shadow run --env-file .env bash     # options for agent-shadow go before t
 A shell in the VM shows `[agent-shadow:<project>]` in orange before the path, so you can tell it from a Mac
 terminal (a `PS1` in that project's `/home/agent/.bashrc` replaces it).
 
-Every `run` starts a fresh container and removes it when you exit. What survives:
+Each project runs in one VM of its own. The first `run` starts it; more `run`s in the same project (`run claude`
+in one terminal, `run bash` in another) join it, and each program ends on its own. When the last one exits,
+the VM is removed. What survives:
 
 | Where | Kept after exit? |
 | :--- | :--- |
@@ -121,6 +130,11 @@ Every `run` starts a fresh container and removes it when you exit. What survives
 | `/home/agent` (logins, history, `~/.local/bin`, `uv tool install`, …) | yes, per project, until `agent-shadow wash` |
 | toolchains installed with `agent-shadow tools` | yes, in every project |
 | `apt-get install …` in the session | no: add it to the image ([Customizing the image](#customizing-the-image)) |
+
+**Why one VM per project:** Apple `container` can attach a project's `/home/agent` volume to only one VM at a
+time, and a volume (a disk image) keeps what sessions install off your Mac. Each `run` gets its own `--env`
+values; `-p`, `--cpus`, `--memory` and `--distro` shape the VM, so they apply when it starts. Different
+projects run side by side in their own VMs and share the toolchains, read-only.
 
 ### After a session: review and push from the Mac
 
@@ -157,8 +171,9 @@ npm run dev                         # inside; open http://localhost:3000 on the 
 agent-shadow stop                   # removes it and lists changed files, as after a run
 ```
 
-While it runs, `agent-shadow run claude` in the same project opens the agent inside that container instead
-of starting another one. Several projects can run at the same time, each in its own terminal.
+`start` makes the project's VM stay until `stop`, even with no session in it (also when a `run` started it).
+`agent-shadow run claude` in the same project opens the agent inside it. Several projects can run at the
+same time, each in its own terminal.
 
 ### Blocking the internet: `--isolated`
 
@@ -220,8 +235,8 @@ that session with a stale, possibly broken view. So when sessions run, `tools` l
 
 ```text
   ⚠ 'tools' writes to the shared toolchains ('mise-store'). These sessions have it mounted and must stop first:
-    wheres-shadow          agent-shadow run bash
-    my-app                 background container (agent-shadow start): what runs in it stops too
+    wheres-shadow          project container (run or start): every session in it stops
+    my-app                 project container (run or start): every session in it stops
   Project files and each workspace's /home/agent are kept; only the running programs end.
 Stop them and continue? [y/N]
 ```
@@ -229,8 +244,14 @@ Stop them and continue? [y/N]
 Answer `y` to stop them and install, or `N` to change nothing. Without a terminal to ask in, it stops nothing
 unless you pass `--stop` (`agent-shadow tools --stop use -g jq@latest`). Start your sessions again afterwards;
 agent-shadow doesn't restart them. A container named `agent-…` that isn't from one of your projects also blocks
-`tools`, and agent-shadow leaves stopping it to you. `mise install` inside a session says which
-`agent-shadow tools` command to run instead.
+`tools`, and agent-shadow leaves stopping it to you.
+
+**Tools for one project, from inside it:** in a session, mise works as usual for the project you're in.
+`mise use python@3.11` writes the project's `mise.toml`; if the shared tools already have that version it is
+used from there, otherwise mise installs it for this project only, into its `/home/agent` volume (never onto your
+Mac). Only changes for every project (`mise use -g`, `mise upgrade`) are refused in a session, with the
+`agent-shadow tools` command to run instead. Images built before this need `agent-shadow init` once.
+
 
 ### Customizing the image
 
@@ -296,17 +317,18 @@ at once.
 | `init [--distro NAME] [--subnet CIDR] [--force]` | Build the images, create the toolchain volume and `shadow-net` (`--force` rebuilds) |
 | `register [dir] [--distro NAME] [--isolated \| --network NAME] [--subnet CIDR]` | Register a project folder |
 | `unregister <dir>` | Forget a project (prints how to delete its volume and network) |
-| `run [opts] <program> [args…]` | Run a program in the project of the current folder |
-| `start [dir] [opts]` / `stop [dir] [--all]` | Start / stop the project's background container |
-| `connect [dir]` (alias `shell`) | Shell in the background container |
+| `run [opts] <program> [args…]` | Run a program in the project's VM (starts it, or joins it when it runs) |
+| `start [dir] [opts]` / `stop [dir] [--all]` | Keep the project's VM running until `stop` / stop it and every session in it |
+| `connect [dir]` (alias `shell`) | Shell in the project's VM |
 | `wash [dir] [--force]` | Empty the project's `/home/agent` |
 | `tools [--stop] <mise args…>` | Run mise with write access to the toolchains (`--stop`: stop running sessions first) |
-| `list` | Registered projects and what's running in each (`background`, `proxy`, or the program a `run` started) |
+| `list` | Registered projects and what's running in each (`background` for the project's VM, `proxy`) |
 | `traffic [dir] [--all] [--follow] [--clear]` | Recorded DNS lookups and connections |
 | `egress [dir] list \| allow <host> \| revoke <host> \| watch` | Approvals for `--isolated` projects |
 | `git <args…>` | Host git with repository hooks and helpers pinned |
 | `doctor` | Check host OS, container engine (`container`/`podman`/`docker`), images, volumes and projects |
 | `uninstall [--purge] [--yes]` | Remove agent-shadow's containers, volumes and config |
+| `help` / `man` | The short help / the full manual |
 
 Options for `run` and `start` (before the program name):
 `-p, --publish HOST:CONTAINER` (always bound to `127.0.0.1`, repeatable) ·

@@ -20,6 +20,7 @@ _agent_shadow_commands() {
     'doctor:Run system diagnostics and verify environment'
     'uninstall:Remove workspaces, their volumes and the config (--purge: images and toolchains too)'
     'version:Print version'
+    'man:Show the full manual'
     'help:Display help information'
   )
   _describe 'command' commands
@@ -141,7 +142,7 @@ _agent_shadow() {
             subargs)
               case $line[1] in
                 install|update|uninstall)
-                  _message "tool spec (e.g. python@3.12, node@24, npm:@anthropic-ai/claude-code)"
+                  _message "tool spec (e.g. python@3.12, node@24, claude, codex)"
                   ;;
                 exec)
                   _message "command to execute inside container"

@@ -12,7 +12,7 @@
 #   agent-shadow tools use -g node@24
 #   agent-shadow tools install python@3.12
 #   agent-shadow tools install java@temurin-21
-#   agent-shadow tools install npm:@anthropic-ai/claude-code
+#   agent-shadow tools use -g claude          (mise registry names: claude, codex, agy, opencode)
 #   agent-shadow tools ls
 #   agent-shadow tools upgrade [tool]
 #   agent-shadow tools uninstall <tool>
@@ -30,7 +30,7 @@ _tools_check_running_agents() {
   for c in ${(f)"$(_container_names)"}; do
     if _container_owner "$c"; then
       case "$REPLY_ROLE" in
-        background) mine+=("$(printf '%-22s background container (agent-shadow start): what runs in it stops too' "$REPLY_SLUG")") ;;
+        background) mine+=("$(printf '%-22s project container (run or start): every session in it stops' "$REPLY_SLUG")") ;;
         proxy)      mine+=("$(printf '%-22s egress proxy (--isolated)' "$REPLY_SLUG")") ;;
         *)          mine+=("$(printf '%-22s agent-shadow run %s' "$REPLY_SLUG" "$REPLY_ROLE")") ;;
       esac

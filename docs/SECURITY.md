@@ -24,7 +24,7 @@ The starting point: **treat the agent as untrusted code inside an isolated conta
 ### Shared toolchains (`/opt/mise`) are read-only in sessions
 * **The risk:** `mise-store` is shared by every workspace. If a session could write to it, a malicious package could replace `node`, `python` or an agent CLI for all projects.
 * **What we do:** `/opt/mise` is mounted read-only in `run` and `start`. Installs and upgrades go through `agent-shadow tools` on the Mac, which refuses to run while agent containers are running.
-* **Not covered:** each workspace's own `/home/agent` is writable and persists, so a package can leave files there (`~/.bashrc`, `~/.local/bin`) that run in that workspace's later sessions. `agent-shadow wash` removes them.
+* **Not covered:** each workspace's own `/home/agent` is writable and persists, so a package can leave files there (`~/.bashrc`, `~/.local/bin`, and the tools mise installs for that project alone in `~/.local/share/mise`) that run in that workspace's later sessions. They stay in that workspace's volume: not in other projects, not on the Mac. `agent-shadow wash` removes them.
 
 ### Your home folder is never mounted
 * **The risk:** mounting your home folder would expose documents, browser data, `.aws/credentials` and shell profiles.

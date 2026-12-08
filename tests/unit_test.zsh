@@ -18,7 +18,9 @@ LIB="${REPO_ROOT}/lib/agent-shadow"
 TEST_COUNT=0 PASS_COUNT=0 FAIL_COUNT=0
 
 T="${$(mktemp -d "${TMPDIR:-/tmp}/agent-shadow-unit.XXXXXX"):A}"
-trap 'rm -rf "$T"' EXIT
+# Stop what the tests started in the background (keeper scripts loop until told), then clean up
+trap 'pkill -P $$ 2>/dev/null; rm -rf "$T"' EXIT
+trap 'exit 130' INT TERM HUP   # zsh skips the EXIT trap when killed by a signal: exit normally instead
 export XDG_CONFIG_HOME="${T}/config"
 mkdir -p "$XDG_CONFIG_HOME"
 
@@ -424,6 +426,98 @@ assert_contains "docker proxy connects second network via network connect" "dock
 assert_contains "docker proxy starts after connecting both networks" "docker start shadow-proxy-demo" "$out"
 assert_equal "docker _container_ips filters out 'invalid IP' and keeps real IPs" "172.19.0.2" \
   "$(AGENT_SHADOW_ENGINE=docker eng '_eng() { printf "172.19.0.2\ninvalid IP\n"; }; _container_ips demo')"
+
+section "mise in a session (the image's profile.sh, sourced by bash on the host)"
+# ---------------------------------------------------------------------------
+# A read-only stand-in for /opt/mise, a writable project data dir, and a `mise` that reports its call.
+MS="${T}/mise-session"; mkdir -p "${MS}/store" "${MS}/data" "${MS}/bin"
+printf '#!/bin/sh\necho "REAL mise $*"\n' > "${MS}/bin/mise"; chmod +x "${MS}/bin/mise"
+chmod 555 "${MS}/store"
+msh() {
+  cd "${MS}" && env -i HOME="${MS}" PATH="${MS}/bin:/usr/bin:/bin" AGENT_SHADOW_STORE="${MS}/store" MISE_DATA_DIR="${2:-${MS}/data}" \
+    bash -c 'source "$1/image/profile.sh"; PATH="$3:$PATH"; eval "$2"' x "$LIB" "$1" "${MS}/bin" 2>&1
+}
+out="$(msh 'mise use node@22')"
+assert_contains "mise use (this project) runs mise: it uses the shared version or installs into the project" "REAL mise use node@22" "$out"
+out="$(msh 'mise install')"
+assert_contains "mise install (this project's mise.toml) runs mise" "REAL mise install" "$out"
+out="$(msh 'mise use -g node@24; echo rc=$?')"
+assert_contains "mise use -g (all projects) is refused in a session" "rc=1" "$out"
+assert_not_contains "…without running mise" "REAL mise" "$out"
+assert_contains "…and names the host command, mise's own arguments unchanged" "agent-shadow tools use -g node@24" "$out"
+assert_contains "…and how to get it for this project only" "mise use <tool>@<version>" "$out"
+out="$(msh 'mise upgrade claude; echo rc=$?')"
+assert_contains "mise upgrade claude (what Claude Code suggests) points to agent-shadow tools upgrade claude" "agent-shadow tools upgrade claude" "$out"
+assert_contains "…and is refused" "rc=1" "$out"
+out="$(env -i HOME="${MS}" PATH="${MS}/bin:/usr/bin:/bin" MISE_DATA_DIR=/home/agent/.local/share/mise bash -c 'source "$1/image/profile.sh"; print_path() { printf "%s\n" "$PATH"; }; print_path' x "$LIB")"
+assert_contains "the project's own shims come first on PATH" "/home/agent/.local/share/mise/shims:/opt/mise/shims" "$out"
+chmod 755 "${MS}/store"
+out="$(msh 'mise use -g node@24')"
+assert_contains "with write access (agent-shadow tools) mise use -g runs" "REAL mise use -g node@24" "$out"
+
+section "Session environment (--env)"
+# ---------------------------------------------------------------------------
+out="$(HOSTSET=fromhost zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; source "$1/session.zsh"
+  unset NOT_ON_HOST 2>/dev/null || true; _session_reset; S_ENV=(A=1 HOSTSET NOT_ON_HOST); _session_env_args; print -r -- "${reply[*]}"' x "$LIB" 2>&1)"
+assert_equal "--env KEY=VAL and --env KEY (set on the host) arrive; --env KEY unset on the host is left out, no error" \
+  "--env A=1 --env HOSTSET=fromhost" "$out"
+
+section "Project VM sessions (the keeper and session scripts, run as real processes on the host)"
+# ---------------------------------------------------------------------------
+# The same sh scripts the VM runs (session.zsh), with the run dir in a temp folder and `env`
+# standing in for as-agent. Whether the VM then really stops is tested on a Mac (e2e "run").
+vm_script() { zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; print -r -- "${(P)2}"' x "$LIB" "$1"; }
+KEEPER_SH="$(vm_script VM_KEEPER_SH)" SESSION_SH="$(vm_script VM_SESSION_SH)"
+alive() { kill -0 "$1" 2>/dev/null && print alive || print gone; }
+vm_dir() { export AGENT_SHADOW_RUNDIR="${T}/vm-$1/run"; }
+export AGENT_SHADOW_STARTUP=2 AGENT_SHADOW_AS_AGENT=env
+
+vm_dir a; sh -c "$KEEPER_SH" k & kp=$!
+sh -c "$SESSION_SH" s sh -c 'sleep 2; exit 7' & sp=$!
+sleep 1
+assert_equal "the VM runs while a session runs" "alive" "$(alive $kp)"
+rc=0; wait $sp || rc=$?
+assert_equal "the session's exit code is kept" "7" "$rc"
+sleep 2.5
+assert_equal "the VM ends after its last session" "gone" "$(alive $kp)"
+out="$(sh -c "$SESSION_SH" s echo SHOULD-NOT-RUN 2>&1 || true)"
+assert_contains "a session that finds the VM closing says to run again" "was just closing. Run the command again." "$out"
+assert_not_contains "…and doesn't start its program" "SHOULD-NOT-RUN" "$out"
+
+vm_dir b; sh -c "$KEEPER_SH" k & kp=$!
+sh -c "$SESSION_SH" s sh -c 'sleep 1' & sp1=$!
+sh -c "$SESSION_SH" s sh -c 'sleep 4' & sp2=$!
+wait $sp1; sleep 2
+assert_equal "ending one session leaves the VM to the others (claude exits, bash goes on)" "alive" "$(alive $kp)"
+wait $sp2; sleep 2.5
+assert_equal "…and the VM ends with the last of them" "gone" "$(alive $kp)"
+
+vm_dir c; sh -c "$KEEPER_SH" k & kp=$!
+sh -c "$SESSION_SH" s sh -c '(sleep 6) >/dev/null 2>&1 & exit 0'
+sleep 3
+assert_equal "only the program counts: a process it left behind doesn't keep the VM (servers: use start)" "gone" "$(alive $kp)"
+
+vm_dir d; sh -c "$KEEPER_SH" k keep & kp=$!
+sleep 4
+assert_equal "a VM from 'start' stays without sessions" "alive" "$(alive $kp)"
+kill $kp; sleep 1.5
+assert_equal "…until it is stopped" "gone" "$(alive $kp)"
+
+vm_dir e; sh -c "$KEEPER_SH" k & kp=$!
+sleep 1; : > "${AGENT_SHADOW_RUNDIR}/keep"; sleep 3.5
+assert_equal "'start' on a VM that 'run' started keeps it" "alive" "$(alive $kp)"
+kill $kp 2>/dev/null; wait $kp 2>/dev/null || true
+
+vm_dir f; sh -c "$KEEPER_SH" k & kp=$!
+sleep 4
+assert_equal "a VM no session reaches ends after the startup window" "gone" "$(alive $kp)"
+unset AGENT_SHADOW_RUNDIR AGENT_SHADOW_STARTUP AGENT_SHADOW_AS_AGENT
+
+out="$(zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; _eng() { print -u2 -r -- "$*"; }
+  _vm_create 0 img:1 --name agent-demo; print -u2 -r -- SPLIT; _vm_create 1 img:1 --name agent-demo' x "$LIB" 2>&1)"
+assert_contains "a VM started by run is removed when it ends (--rm)" "run --detach --rm --name agent-demo img:1 /bin/sh -c" "${out%%SPLIT*}"
+assert_contains "a VM started by start is kept until stop (keep, no --rm)" "agent-shadow-keeper keep" "${out#*SPLIT}"
+assert_not_contains "…and not removed on its own" "--rm" "${out#*SPLIT}"
 
 print -P "\n%B  Unit results: ${PASS_COUNT} passed, ${FAIL_COUNT} failed (total ${TEST_COUNT})%b\n"
 (( FAIL_COUNT == 0 ))
