@@ -518,33 +518,33 @@ if section vm "Project VM sessions (the keeper and session scripts, run as real 
 # The same sh scripts the VM runs (session.zsh), with the run dir in a temp folder and `env`
 # standing in for as-agent. Whether the VM then really stops is tested on a Mac (e2e "run").
 vm_script() { zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; print -r -- "${(P)2}"' x "$LIB" "$1"; }
-KEEPER_SH="$(vm_script VM_KEEPER_SH)" SESSION_SH="$(vm_script VM_SESSION_SH)"
+KEEPER_SH="$(vm_script VM_KEEPER_SH)" SESSION_SH="$(vm_script VM_SESSION_SH)" JOIN_SH="$(vm_script VM_JOIN_SH)"
 alive() { kill -0 "$1" 2>/dev/null && print alive || print gone; }
 vm_dir() { export AGENT_SHADOW_RUNDIR="${T}/vm-$1/run"; }
 export AGENT_SHADOW_STARTUP=2 AGENT_SHADOW_AS_AGENT=env
 
 vm_dir a; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s sh -c 'sleep 2; exit 7' & sp=$!
+sh -c "$SESSION_SH" s "" sh -c 'sleep 2; exit 7' & sp=$!
 sleep 1
 assert_equal "the VM runs while a session runs" "alive" "$(alive $kp)"
 rc=0; wait $sp || rc=$?
 assert_equal "the session's exit code is kept" "7" "$rc"
 sleep 2.5
 assert_equal "the VM ends after its last session" "gone" "$(alive $kp)"
-out="$(sh -c "$SESSION_SH" s echo SHOULD-NOT-RUN 2>&1 || true)"
+out="$(sh -c "$SESSION_SH" s "" echo SHOULD-NOT-RUN 2>&1 || true)"
 assert_contains "a session that finds the VM closing says to run again" "was just closing. Run the command again." "$out"
 assert_not_contains "…and doesn't start its program" "SHOULD-NOT-RUN" "$out"
 
 vm_dir b; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s sh -c 'sleep 1' & sp1=$!
-sh -c "$SESSION_SH" s sh -c 'sleep 4' & sp2=$!
+sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp1=$!
+sh -c "$SESSION_SH" s "" sh -c 'sleep 4' & sp2=$!
 wait $sp1; sleep 2
 assert_equal "ending one session leaves the VM to the others (claude exits, bash goes on)" "alive" "$(alive $kp)"
 wait $sp2; sleep 2.5
 assert_equal "…and the VM ends with the last of them" "gone" "$(alive $kp)"
 
 vm_dir c; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s sh -c '(sleep 6) >/dev/null 2>&1 & exit 0'
+sh -c "$SESSION_SH" s "" sh -c '(sleep 6) >/dev/null 2>&1 & exit 0'
 sleep 3
 assert_equal "only the program counts: a process it left behind doesn't keep the VM (servers: use start)" "gone" "$(alive $kp)"
 
@@ -562,6 +562,32 @@ kill $kp 2>/dev/null; wait $kp 2>/dev/null || true
 vm_dir f; sh -c "$KEEPER_SH" k & kp=$!
 sleep 4
 assert_equal "a VM no session reaches ends after the startup window" "gone" "$(alive $kp)"
+
+# Joining: the claim written by the join holds the VM open until the session starts
+vm_dir g; sh -c "$KEEPER_SH" k & kp=$!
+sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
+sleep 0.5; sh -c "$JOIN_SH" j c1; rc=$?
+assert_equal "joining a running VM succeeds" "0" "$rc"
+wait $sp; sleep 3
+assert_equal "a joined VM doesn't close before the joining session starts (its last session ended meanwhile)" "alive" "$(alive $kp)"
+sh -c "$SESSION_SH" s c1 sh -c 'ls "$AGENT_SHADOW_RUNDIR/sessions"' > "${T}/vm-g.out"
+assert_not_contains "the session takes over the claim (removes it)" "claim-c1" "$(<"${T}/vm-g.out")"
+sleep 2.5
+assert_equal "…and the VM ends with that session" "gone" "$(alive $kp)"
+rc=0; sh -c "$JOIN_SH" j c2 || rc=$?
+assert_equal "joining a VM that is closing is refused (4), so a new one is started" "4" "$rc"
+
+vm_dir h; sh -c "$KEEPER_SH" k & kp=$!
+sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
+sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/lock"; wait $sp; sleep 2.5
+assert_equal "the VM doesn't close while a join holds the lock" "alive" "$(alive $kp)"
+rmdir "${AGENT_SHADOW_RUNDIR}/lock"; sleep 2
+assert_equal "…and closes after it, with no session left" "gone" "$(alive $kp)"
+
+AGENT_SHADOW_CLAIM_TTL=2 vm_dir i; AGENT_SHADOW_CLAIM_TTL=2 sh -c "$KEEPER_SH" k & kp=$!
+sh -c "$SESSION_SH" s "" true; sh -c "$JOIN_SH" j lost
+sleep 4.5
+assert_equal "a claim whose session never came expires" "gone" "$(alive $kp)"
 unset AGENT_SHADOW_RUNDIR AGENT_SHADOW_STARTUP AGENT_SHADOW_AS_AGENT
 
 out="$(zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; _eng() { print -u2 -r -- "$*"; }
@@ -569,6 +595,40 @@ out="$(zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; _eng() { print 
 assert_contains "a VM started by run is removed when it ends (--rm)" "run --detach --rm --name agent-demo img:1 /bin/sh -c" "${out%%SPLIT*}"
 assert_contains "a VM started by start is kept until stop (keep, no --rm)" "agent-shadow-keeper keep" "${out#*SPLIT}"
 assert_not_contains "…and not removed on its own" "--rm" "${out#*SPLIT}"
+
+# _vm_joinable on the host: the real join script runs here (_eng exec <name> <cmd…> runs <cmd…>);
+# vmj-listed/vmj-all say whether the VM is listed running / at all; a stub sleep plays the time
+# passing (VMJ_GONE_AFTER: the VM disappears; VMJ_FAILS: execs that fail like a VM still booting).
+vmj() {
+  AGENT_SHADOW_RUNDIR="${T}/vmj/run" VMJ="${T}/vmj" zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"
+    _container_names() { [[ -e $VMJ/${${1:+all}:-listed} ]] && print agent-demo; }
+    _eng() { shift 2; if [[ -e $VMJ/fails ]]; then rm -f $VMJ/fails; return 1; fi; print -r -- EXEC >> $VMJ/log; "$@"; }
+    sleep() { print -r -- SLEPT >> $VMJ/log; [[ -n ${VMJ_GONE_AFTER:-} ]] && rm -f $VMJ/listed $VMJ/all; }
+    _vm_joinable agent-demo && print "JOIN ${VM_CLAIM}" || print NEW' x "$LIB" 2>&1
+}
+vmj_reset() { rm -rf "${T}/vmj"; mkdir -p "${T}/vmj/run/sessions"; : > "${T}/vmj/listed"; : > "${T}/vmj/all"; }
+vmj_reset
+out="$(vmj)"
+assert_contains "a running project VM is joined" "JOIN " "$out"
+assert_equal "…with a claim the VM keeps until the session starts" "1" "$(ls "${T}/vmj/run/sessions" | grep -c '^claim-')"
+_session_claim="$(zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; VM_CLAIM=abc; _vm_session_cmd prog a; print -r -- "${reply[5]} ${reply[6]}"' x "$LIB")"
+assert_equal "…which the session command passes on" "abc prog" "$_session_claim"
+vmj_reset; : > "${T}/vmj/run/closing"
+out="$(VMJ_GONE_AFTER=1 vmj)"
+assert_equal "a VM that is closing isn't joined: wait until it is gone, then start a new one" "NEW" "${out##*$'\n'}"
+assert_contains "…after waiting for it" "SLEPT" "$(<"${T}/vmj/log")"
+vmj_reset; : > "${T}/vmj/fails"
+out="$(vmj)"
+assert_contains "a VM that can't run a command yet (just booted) is asked again and joined, not booted a second time" "JOIN " "$out"
+vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
+out="$(vmj)"
+assert_equal "no VM: start one, without waiting" "NEW" "$out"
+assert_not_contains "…and without asking one" "EXEC" "$(cat "${T}/vmj/log" 2>/dev/null || true)"
+vmj_reset; rm -rf "${T}/vmj/run/sessions"
+out="$(vmj)" || true
+assert_contains "a VM from an earlier version (no session tracking) is named, with how to stop it" \
+  "agent-shadow stop demo" "$out"
+assert_not_contains "…and neither joined nor replaced" "JOIN" "$out"
 fi
 
 section_time

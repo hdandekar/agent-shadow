@@ -40,10 +40,7 @@ cmd_connect() {
   [[ -n "$custom_net" ]] && start_opts+=(--network "$custom_net")
   (( isolated_flag )) && start_opts+=(--isolated)
 
-  local is_running=""
-  is_running="$(_container_names | grep -E "^${cname}$" || true)"
-
-  if [[ -z "$is_running" ]]; then
+  if ! _vm_joinable "$cname"; then
     _warn "Workspace container '${cname}' is not running."
     print -n "  Start container in background and connect now? [Y/n]: "
     local ans

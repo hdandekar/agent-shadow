@@ -118,9 +118,11 @@ _session_container_args() {
 #   - keeper (the VM's main process): every second drops entries whose process is gone. Once a
 #     session has started and none is left, and there is no keep file (`start`), it exits and --rm
 #     removes the VM.
-# A session started in the very second the last one ends may find the VM closing: it says so and
-# you run again. That is all the handling it gets. The scripts are passed on the command line, not
-# baked into the image: no rebuild needed.
+#   - joining (`_vm_joinable`, before the session's exec): a short exec that, under the keeper's
+#     lock, checks the VM isn't closing and writes sessions/claim-<id>, which keeps the VM open
+#     (up to 60 s) until that session starts and removes it. Without it the VM could close between
+#     "it's running" and the session's exec, which then fails ("container is not running").
+# The scripts are passed on the command line, not baked into the image: no rebuild needed.
 # ---------------------------------------------------------------------------
 typeset -g VM_KEEPER_SH='d="${AGENT_SHADOW_RUNDIR:-/tmp/.agent-shadow}"
 mkdir -p "$d/sessions" && chmod 777 "$d" "$d/sessions" || exit 1
@@ -133,17 +135,41 @@ while :; do
   [ -d "$d/sessions" ] || exit 0          # run dir removed: nothing left to keep
   [ -e "$d/keep" ] && continue
   [ -e "$d/started" ] || [ "$t" -ge "${AGENT_SHADOW_STARTUP:-60}" ] || continue
-  busy=0
+  mkdir "$d/lock" 2>/dev/null || continue  # a session is joining right now: look again next second
+  busy=0 now=$(date +%s)
   for f in "$d"/sessions/*; do
     [ -e "$f" ] || continue
-    if [ -d "/proc/${f##*/}" ] || kill -0 "${f##*/}" 2>/dev/null; then busy=1; else rm -f "$f"; fi
+    case "${f##*/}" in
+      claim-*)                               # joined, its program not started yet
+        c=0; read -r c < "$f" 2>/dev/null
+        if [ $((now - ${c:-0})) -lt "${AGENT_SHADOW_CLAIM_TTL:-60}" ]; then busy=1; else rm -f "$f"; fi ;;
+      *)
+        if [ -d "/proc/${f##*/}" ] || kill -0 "${f##*/}" 2>/dev/null; then busy=1; else rm -f "$f"; fi ;;
+    esac
   done
-  [ "$busy" = 1 ] && continue
-  : > "$d/closing"
+  [ "$busy" = 1 ] && { rmdir "$d/lock"; continue; }
+  : > "$d/closing"                         # the lock stays: nothing joins from now on
   exit 0
 done'
 
+# Joining (run on the host before the session's exec): 0 = joined, with claim-<id> holding the VM
+# open until the session starts; 3 = no run dir (yet, or an earlier version); 4 = closing;
+# 5 = couldn't get the lock. Under the keeper's lock, so the VM can't close in between.
+typeset -g VM_JOIN_SH='d="${AGENT_SHADOW_RUNDIR:-/tmp/.agent-shadow}"
+[ -d "$d/sessions" ] || exit 3
+i=0
+until mkdir "$d/lock" 2>/dev/null; do
+  [ -e "$d/closing" ] && exit 4
+  i=$((i + 1)); [ "$i" -gt 50 ] && exit 5
+  sleep 0.1
+done
+[ -e "$d/closing" ] && { rmdir "$d/lock"; exit 4; }
+date +%s > "$d/sessions/claim-$1" || { rmdir "$d/lock"; exit 5; }
+rmdir "$d/lock"
+exit 0'
+
 typeset -g VM_SESSION_SH='d="${AGENT_SHADOW_RUNDIR:-/tmp/.agent-shadow}"
+claim="$1"; shift
 i=0
 while [ ! -d "$d/sessions" ]; do             # a VM that has just been created
   i=$((i + 1))
@@ -158,6 +184,7 @@ if [ -e "$d/closing" ]; then
   exit 75
 fi
 : > "$d/sessions/$$" && : > "$d/started" || exit 75
+[ -n "$claim" ] && rm -f "$d/sessions/claim-$claim"
 exec "${AGENT_SHADOW_AS_AGENT:-/usr/local/bin/as-agent}" "$@"'
 
 _vm_name()    { print -r -- "agent-$1"; }
@@ -173,6 +200,35 @@ _vm_wait_gone() {
   ! _vm_running "$name"
 }
 
+# _vm_joinable <name> : 0 = joined VM <name> (VM_CLAIM holds it open for this session's exec);
+# 1 = there is none to join: start one (a stopped one left behind is for the caller to remove).
+# A VM whose last session just ended is still listed as running for a few seconds while it shuts
+# down, and one just created can't run a command yet: both are waited for. Gone means no longer
+# listed at all, seen twice, so that one empty `ls` doesn't boot a second VM next to it.
+_vm_joinable() {
+  local name="$1" claim="${$}-${RANDOM}${RANDOM}" rc i seen=0 absent=0 stopped=0 untracked=0
+  typeset -g VM_CLAIM=""
+  for (( i = 0; i < 60; i++ )); do
+    if _vm_running "$name"; then
+      seen=1 absent=0 stopped=0 rc=0
+      _eng exec "$name" /bin/sh -c "$VM_JOIN_SH" agent-shadow-join "$claim" >/dev/null 2>&1 || rc=$?
+      (( rc == 3 )) || untracked=0
+      case "$rc" in
+        0) VM_CLAIM="$claim"; return 0 ;;
+        3) (( ++untracked < 10 )) || _die "Container '${name}' was started by an earlier agent-shadow version and doesn't track sessions.\n  Stop it and run again:  agent-shadow stop ${name#agent-}" ;;
+      esac
+      # 3 for a few seconds: just created, its keeper hasn't made the run dir yet. 4: closing.
+      # Otherwise it can't run a command yet (booting) or any more (shutting down).
+    elif ! _container_names -a | grep -xF -- "$name" >/dev/null; then
+      (( ! seen || ++absent >= 2 )) && return 1
+    else
+      (( ++stopped >= 3 )) && return 1
+    fi
+    sleep 0.5
+  done
+  _die "Container '${name}' is still starting or shutting down after 30 seconds.\n  Stop it and run again:  agent-shadow stop ${name#agent-}"
+}
+
 # _vm_create <keep:0|1> <tag> <container args…> : start the project VM in the background.
 # keep=0 (run/connect): removed when its last session ends. keep=1 (start): kept until `stop`.
 _vm_create() {
@@ -185,8 +241,9 @@ _vm_create() {
 # _vm_keep <name> : make a running VM a background one, kept until `stop`
 _vm_keep() { _eng exec "$1" /bin/sh -c ': > "${AGENT_SHADOW_RUNDIR:-/tmp/.agent-shadow}/keep"' >/dev/null 2>&1 || true; }
 
-# _vm_session_cmd <program> [args…] : the command for `exec` that runs a session (sets reply)
-_vm_session_cmd() { reply=(/bin/sh -c "$VM_SESSION_SH" agent-shadow-session "$@"); }
+# _vm_session_cmd <program> [args…] : the command for `exec` that runs a session (sets reply);
+# it takes over this run's join claim (VM_CLAIM), if any
+_vm_session_cmd() { reply=(/bin/sh -c "$VM_SESSION_SH" agent-shadow-session "${VM_CLAIM:-}" "$@"); }
 
 # _vm_exec_session <wait-seconds> <name> <exec args…> : run a session, keep its exit code; then wait
 # up to <wait-seconds> for VM <name> to end (if that was its last session), so the egress proxy can

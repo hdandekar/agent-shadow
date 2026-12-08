@@ -66,6 +66,19 @@ m vm-run-kept unit:vm lib/agent-shadow/session.zsh \
   'local -a mode=() rm=(--rm)' 'local -a mode=() rm=()' \
   "VMs started by run are left behind after their last session"
 
+m vm-joins-closing unit:vm lib/agent-shadow/session.zsh \
+  '[ -e "$d/closing" ] && { rmdir "$d/lock"; exit 4; }' 'true' \
+  "run joins a VM that is shutting down and fails (container is not running)"
+m vm-claim-ignored unit:vm lib/agent-shadow/session.zsh \
+  'if [ $((now - ${c:-0})) -lt "${AGENT_SHADOW_CLAIM_TTL:-60}" ]; then busy=1; else rm -f "$f"; fi' 'rm -f "$f"' \
+  "a VM closes between run's join and its exec (failed to start process / container is stopped)"
+m vm-join-unlocked unit:vm lib/agent-shadow/session.zsh \
+  '  mkdir "$d/lock" 2>/dev/null || continue' '  mkdir -p "$d/lock"' \
+  "the VM closes while a run is joining it"
+m vm-probe-failure-is-gone unit:vm lib/agent-shadow/session.zsh \
+  '        0) VM_CLAIM="$claim"; return 0 ;;' '        0) VM_CLAIM="$claim"; return 0 ;; 1) return 1 ;;' \
+  "a VM that can't run a command yet is taken as gone and a second one is booted (container already exists)"
+
 m mise-global-in-session unit:mise lib/agent-shadow/image/profile.sh \
   'for a in "$@"; do case "$a" in -g|--global) global=1 ;; esac; done' 'true' \
   "a session changes the shared toolchains of every project (mise use -g)"
@@ -138,7 +151,7 @@ m stop-skips-change-check mac:lifecycle lib/agent-shadow/cmd_stop.zsh \
   $'  _ok "Stopped workspace container \'${cname}\'."' \
   "stop no longer reports files changed since start"
 m second-program-new-vm mac:run lib/agent-shadow/cmd_run.zsh \
-  '  if _vm_running "$cname"; then' '  if false; then' \
+  '  if _vm_joinable "$cname"; then' '  if false; then' \
   "a second program in a workspace boots its own VM and fails on home-<slug>"
 m reuse-unchecked mac:network lib/agent-shadow/egress.zsh \
   '  _container_only_on "$cname" "$net" && return 0' '  return 0' \

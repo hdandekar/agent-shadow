@@ -27,7 +27,7 @@ cmd_start() {
   _image_exists "$tag" || \
     _die "Base image '${tag}' not found.\n  Run 'agent-shadow init --distro ${distro}' first to build it."
 
-  if _vm_running "$cname"; then
+  if _vm_joinable "$cname"; then
     _require_same_network "$cname" "$net" "Stop it and start again:  agent-shadow stop ${slug}"
     # A VM started by `run` ends with its last session: from now on keep it until `stop`
     _vm_keep "$cname"

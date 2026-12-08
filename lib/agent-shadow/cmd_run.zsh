@@ -56,7 +56,7 @@ cmd_run() {
   # otherwise this session would get that access.
   local cname; cname="$(_vm_name "$slug")"
   local joining=0
-  if _vm_running "$cname"; then
+  if _vm_joinable "$cname"; then
     _require_same_network "$cname" "$net" "Stop it and run again:  agent-shadow stop ${slug}"
     joining=1
   fi
