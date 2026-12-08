@@ -2,9 +2,9 @@
 
 .PHONY: test lint e2e e2e-linux mutants mutants-mac
 
-# Host-only tests: no containers, no network; safe on any Mac (and Linux)
+# Host-only tests: no containers, no network; safe on any Mac (and Linux) (SECTIONS=egress,vm to pick some)
 test:
-	@zsh ./tests/unit_test.zsh
+	@zsh ./tests/unit_test.zsh $(if $(SECTIONS),--only $(SECTIONS))
 
 # Real-Mac end-to-end tests with Apple container (SECTIONS=run,egress to pick some)
 e2e:

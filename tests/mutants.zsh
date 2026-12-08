@@ -18,114 +18,117 @@
 # they would not reach the containers.
 
 set -uo pipefail
+zmodload zsh/datetime
+T_START=$EPOCHREALTIME
+elapsed() { printf "%.1fs" $(( EPOCHREALTIME - $1 )); }
 REPO_ROOT="${${(%):-%x}:A:h:h}"
 
-# name | suite (unit or mac:<sections>) | file | text to find (exact) | replacement | bug re-introduced
+# name | suite (unit:<sections> or mac:<sections>, the sections that must catch it) | file | text to find (exact) | replacement | bug re-introduced
 local -a M=()
 m() { M+=("${(pj:\x1f:)@}"); }
 
-# ---- host-only (tests/unit_test.zsh) --------------------------------------------------------
-m slug-collision unit lib/agent-shadow/helpers.zsh \
+# ---- host-only (tests/unit_test.zsh --only <sections>) -----------------------------------------
+m slug-collision unit:registry lib/agent-shadow/helpers.zsh \
   '  if ! _registry_lookup_by_slug "$base"; then' '  if true; then' \
   "two folders with the same name share one slug (and one /root)"
-m watch-no-hooks unit lib/agent-shadow/integrity.zsh \
+m watch-no-hooks unit:integrity lib/agent-shadow/integrity.zsh \
   $'  ".git/hooks/*"\n' '' "new git hooks are not reported"
-m watch-no-gitattributes unit lib/agent-shadow/integrity.zsh \
+m watch-no-gitattributes unit:integrity lib/agent-shadow/integrity.zsh \
   $'  ".gitattributes"' $'  # ".gitattributes"' ".gitattributes changes are not reported"
-m watch-no-envrc unit lib/agent-shadow/integrity.zsh \
+m watch-no-envrc unit:integrity lib/agent-shadow/integrity.zsh \
   $'  ".envrc"\n' '' ".envrc changes are not reported"
-m integrity-loses-exit-code unit lib/agent-shadow/integrity.zsh \
+m integrity-loses-exit-code unit:integrity lib/agent-shadow/integrity.zsh \
   $'  _integrity_report "$root" "$before" "$after" "this session"\n  return $rc' \
   $'  _integrity_report "$root" "$before" "$after" "this session"\n  return 0' \
   "the agent's exit code is replaced by 0"
-m git-hooks-enabled unit lib/agent-shadow/cmd_git.zsh \
+m git-hooks-enabled unit:git lib/agent-shadow/cmd_git.zsh \
   $'    -c core.hooksPath=/dev/null\n' '' "agent-shadow git runs repository hooks"
-m git-credential-kept unit lib/agent-shadow/cmd_git.zsh \
+m git-credential-kept unit:git lib/agent-shadow/cmd_git.zsh \
   '    -c credential.helper=          #' '    #' "the repository's credential.helper runs"
-m git-editor-from-repo unit lib/agent-shadow/cmd_git.zsh \
+m git-editor-from-repo unit:git lib/agent-shadow/cmd_git.zsh \
   'GIT_PAGER="$pager" GIT_EDITOR="$editor" \' 'GIT_PAGER="$pager" \' "the repository's core.editor runs"
-m egress-unanchored unit lib/agent-shadow/egress.zsh \
+m egress-unanchored unit:egress lib/agent-shadow/egress.zsh \
   'print -r -- "^${prefix}${p}\$"' 'print -r -- "${prefix}${p}"' \
   "allowlist patterns match look-alike hosts (npmjs.org.evil.com)"
-m egress-validator-open unit lib/agent-shadow/egress.zsh \
+m egress-validator-open unit:egress lib/agent-shadow/egress.zsh \
   '  [[ -n "$h" && ${#h} -le 253 ]] || return 1' '  return 0' \
   "any string (incl. AppleScript) is accepted as a host"
-m proxy-default-allow-unit unit lib/agent-shadow/egress.zsh \
+m proxy-default-allow-unit unit:egress lib/agent-shadow/egress.zsh \
   'FilterDefaultDeny Yes' 'FilterDefaultDeny No' "the proxy allows every host"
 
-m vm-ignores-sessions unit lib/agent-shadow/session.zsh \
+m vm-ignores-sessions unit:vm lib/agent-shadow/session.zsh \
   '    if [ -d "/proc/${f##*/}" ] || kill -0 "${f##*/}" 2>/dev/null; then busy=1; else rm -f "$f"; fi' '    rm -f "$f"' \
   "the VM ends while sessions still run"
-m vm-session-while-closing unit lib/agent-shadow/session.zsh \
+m vm-session-while-closing unit:vm lib/agent-shadow/session.zsh \
   'if [ -e "$d/closing" ]; then' 'if false; then' \
   "a session starts in a VM that is shutting down (and dies with it, without a word)"
-m vm-run-kept unit lib/agent-shadow/session.zsh \
+m vm-run-kept unit:vm lib/agent-shadow/session.zsh \
   'local -a mode=() rm=(--rm)' 'local -a mode=() rm=()' \
   "VMs started by run are left behind after their last session"
 
-m mise-global-in-session unit lib/agent-shadow/image/profile.sh \
+m mise-global-in-session unit:mise lib/agent-shadow/image/profile.sh \
   'for a in "$@"; do case "$a" in -g|--global) global=1 ;; esac; done' 'true' \
   "a session changes the shared toolchains of every project (mise use -g)"
-m mise-upgrade-in-session unit lib/agent-shadow/image/profile.sh \
+m mise-upgrade-in-session unit:mise lib/agent-shadow/image/profile.sh \
   '    upgrade|up|prune|self-update) shared=1 ;;' '    prune|self-update) shared=1 ;;' \
   "mise upgrade in a session fails read-only instead of naming agent-shadow tools upgrade"
 
-m egress-list-hides-builtins unit lib/agent-shadow/egress.zsh \
+m egress-list-hides-builtins unit:egress lib/agent-shadow/egress.zsh \
   '      print -rl -- "${DEFAULT_ALLOWLIST[@]/#/  }" >&2' '      true' \
   "egress list shows only a count of the built-in allowlist, not what is allowed"
-m env-unset-crashes unit lib/agent-shadow/session.zsh \
+m env-unset-crashes unit:env lib/agent-shadow/session.zsh \
   '    elif (( ${(P)+item} )); then reply+=(--env "${item}=${(P)item}")' \
   '    else reply+=(--env "${item}=${(P)item}")' \
   "--env KEY for a variable not set on the host stops run with 'parameter not set'"
 
-m install-uses-cwd unit install.sh \
+m install-uses-cwd unit:install install.sh \
   $'if ! [[ -f "$SCRIPT_PATH" && "${SCRIPT_PATH:t}" == install.sh && -f "${SCRIPT_PATH:A:h}/bin/agent-shadow" ]]; then' \
   $'if ! [[ -f "${PWD}/bin/agent-shadow" ]]; then' \
   "curl … | zsh inside a checkout installs the unverified local files"
-m guardrail-allows-workspace unit lib/agent-shadow/image/rm-guard.sh \
+m guardrail-allows-workspace unit:rm lib/agent-shadow/image/rm-guard.sh \
   '      /|/root|/home/agent|/workspace|"$HOME"|' '      /|/root|/home/agent|"$HOME"|' "rm -rf /workspace is no longer blocked"
-m traffic-hides-dot1 unit lib/agent-shadow/image/traffic-filter.awk \
+m traffic-hides-dot1 unit:traffic lib/agent-shadow/image/traffic-filter.awk \
   'if (ip !~ /^127\./ && ip != "0.0.0.0")' 'if (ip !~ /^127\./ && ip !~ /\.1$/ && ip != "0.0.0.0")' \
   "traffic hides every address ending in .1, including the Mac (gateway) and 1.1.1.1"
-m run-accepts-version unit lib/agent-shadow/cmd_run.zsh \
+m run-accepts-version unit:registry lib/agent-shadow/cmd_run.zsh \
   '  [[ "$agent" == *@* && "$agent" != */* ]] && \' '  false && \' \
   "run agy@latest gets no hint (and fails later with an invalid container name)"
-m image-append-dropped unit lib/agent-shadow/image.zsh \
+m image-append-dropped unit:image lib/agent-shadow/image.zsh \
   '      cat "$append"; print' '      true' "the user's .append layers are left out of the image"
-m image-hash-ignores-pins unit lib/agent-shadow/image.zsh \
+m image-hash-ignores-pins unit:image lib/agent-shadow/image.zsh \
   '; print -r -- "${reply[*]}"; }' '; }' "a changed pin (base digest, mise version) doesn't mark images outdated"
-m image-always-current unit lib/agent-shadow/image.zsh \
+m image-always-current unit:image lib/agent-shadow/image.zsh \
   '  [[ -f "$stamp" && "$(<"$stamp")" == "$(_image_template_hash "$1")" ]]' '  true' \
   "outdated images are never reported"
-m image-no-builder-reset unit lib/agent-shadow/image.zsh \
+m image-no-builder-reset unit:image lib/agent-shadow/image.zsh \
   '    if (( rc != 0 )) && grep -qi '\''read-only file system'\'' "$build_log" 2>/dev/null; then' \
   '    if false; then' \
   "init fails on a wedged read-only Apple builder instead of resetting and retrying"
-m completion-drift unit completions/_agent-shadow \
+m completion-drift unit:help completions/_agent-shadow \
   "    'uninstall:Remove workspaces, their volumes and the config (--purge: images and toolchains too)'" '' \
   "a command is missing from the zsh completion"
-m tools-missing-image unit lib/agent-shadow/cmd_tools.zsh \
+m tools-missing-image unit:image lib/agent-shadow/cmd_tools.zsh \
   $'  _image_exists "$tag" || \\\n    _die "Base image \'${tag}\' not found.\\n  Run \'agent-shadow init --distro ${distro}\' first to build it."\n' \
   '' \
   "tools skips the local image check and tries to pull agent-base from Docker Hub"
-m register-loses-distro unit lib/agent-shadow/cmd_register.zsh \
+m register-loses-distro unit:image lib/agent-shadow/cmd_register.zsh \
   '    if _registry_lookup_path "$target_dir"; then' '    if false; then' \
   "re-registering a workspace without --distro resets its distro to default"
-m tools-ignores-workspace-distro unit lib/agent-shadow/cmd_tools.zsh \
+m tools-ignores-workspace-distro unit:image lib/agent-shadow/cmd_tools.zsh \
   '    if _registry_lookup "${PWD:A}"; then' '    if false; then' \
   "tools inside a workspace ignores its registered distro"
-m engine-docker-dual-network unit lib/agent-shadow/engine.zsh \
+m engine-docker-dual-network unit:engine lib/agent-shadow/engine.zsh \
   '    _eng network connect "$net" "$pname" >/dev/null || { _eng_rm -f "$pname"; return 1; }' \
   '    true' \
   "docker egress proxy is never connected to the isolated network"
-m podman-skips-keep-id unit lib/agent-shadow/engine.zsh \
+m podman-skips-keep-id unit:engine lib/agent-shadow/engine.zsh \
   '    reply+=(--userns=keep-id:uid=1000,gid=1000 --user 0:0 --cap-add=NET_RAW)' '    true' \
   "podman sessions drop --userns=keep-id and hit bind-mount UID mismatch"
-m docker-ips-keep-invalid unit lib/agent-shadow/engine.zsh \
+m docker-ips-keep-invalid unit:engine lib/agent-shadow/engine.zsh \
   '        if (v4 || v6) out = out (out == "" ? "" : ",") a' \
   '        out = out (out == "" ? "" : ",") $0' \
   "docker _container_ips leaks 'invalid IP' and breaks attach network check"
-m install-blocks-linux unit install.sh \
+m install-blocks-linux unit:install install.sh \
   'if [[ "$host_os" != (Darwin|Linux) ]]; then' 'if [[ "$host_os" != Darwin ]]; then' \
   "install.sh refuses Linux hosts"
 
@@ -201,7 +204,7 @@ m prompt-no-workspace mac:run lib/agent-shadow/session.zsh \
 m run-keeps-container mac:run lib/agent-shadow/session.zsh \
   'local -a mode=() rm=(--rm)' 'local -a mode=() rm=()' \
   "run leaves its container behind after the program exits"
-m owner-first-match unit lib/agent-shadow/helpers.zsh \
+m owner-first-match unit:registry lib/agent-shadow/helpers.zsh \
   '    (( ${#slug} > ${#best} )) || continue' '    [[ -z "$best" ]] || continue' \
   "a session of 'wheres-shadow' is counted as one of 'shadow' (first matching name wins)"
 m list-no-running mac:lifecycle lib/agent-shadow/cmd_doctor.zsh \
@@ -251,15 +254,15 @@ apply() {
 # run_suite <copy> <suite> <log> : 0 = tests passed
 run_suite() {
   local dir="$1" suite="$2" log="$3"
-  if [[ "$suite" == unit ]]; then
-    zsh "${dir}/tests/unit_test.zsh" > "$log" 2>&1
+  if [[ "$suite" == unit:* ]]; then
+    zsh "${dir}/tests/unit_test.zsh" --only "${suite#unit:}" > "$log" 2>&1
   else
     zsh "${dir}/tests/mac_e2e_test.zsh" --only "${suite#mac:}" > "$log" 2>&1
   fi
 }
 wanted() {   # wanted <name> <suite>
   [[ -n "$ONLY" ]] && { (( ${${(s:,:)ONLY}[(Ie)$1]} )); return; }
-  case "$MODE" in unit) [[ "$2" == unit ]] ;; mac) [[ "$2" == mac:* ]] ;; *) true ;; esac
+  case "$MODE" in unit) [[ "$2" == unit:* ]] ;; mac) [[ "$2" == mac:* ]] ;; *) true ;; esac
 }
 
 BASE="${T}/base"; snapshot "$BASE"
@@ -267,18 +270,40 @@ local -a todo=()
 for e in "${M[@]}"; do f=("${(@ps:\x1f:)e}"); wanted "${f[1]}" "${f[2]}" && todo+=("$e"); done
 (( ${#todo} )) || { print "No mutants selected."; exit 2; }
 
+# Every mutant names sections its suite has: a misspelt or renamed section would otherwise
+# make the suite refuse to start, which looks exactly like a KILLED mutant.
+local -a unit_known=(${(f)"$(zsh "${BASE}/tests/unit_test.zsh" --list)"})
+local -a mac_known=(${(f)"$(zsh "${BASE}/tests/e2e_test.zsh" --list)"})
+local -a wrong=()
+for e in "${todo[@]}"; do
+  f=("${(@ps:\x1f:)e}")
+  case "${f[2]}" in
+    unit:?*) for s in ${(s:,:)${f[2]#unit:}}; do (( ${unit_known[(Ie)$s]} )) || wrong+=("${f[1]}: no unit section '${s}'"); done ;;
+    mac:?*)  for s in ${(s:,:)${f[2]#mac:}};  do (( ${mac_known[(Ie)$s]} ))  || wrong+=("${f[1]}: no Mac section '${s}'"); done ;;
+    *) wrong+=("${f[1]}: suite '${f[2]}' names no sections (unit:<sections> or mac:<sections>)") ;;
+  esac
+done
+if (( ${#wrong} )); then
+  print -u2 "Mutants that name no valid section (sections: unit ${unit_known[*]}; mac ${mac_known[*]}):"
+  print -u2 -l -- "${wrong[@]/#/  - }"
+  exit 2
+fi
+
 if (( BASELINE && ! CHECK )); then
   local -a suites=()
   for e in "${todo[@]}"; do f=("${(@ps:\x1f:)e}"); suites+=("${f[2]}"); done
+  local -a unit_secs=(${(u)${(s:,:)${(j:,:)${${(M)suites:#unit:*}#unit:}}}})
   local -a mac_secs=(${(u)${(s:,:)${(j:,:)${${(M)suites:#mac:*}#mac:}}}})
   print -P "%B── baseline: unmodified copy ──%b"
-  if (( ${suites[(I)unit]} )); then
-    run_suite "$BASE" unit "${LOGS}/baseline-unit.log" || { print "Baseline unit tests FAIL — fix them first (${LOGS}/baseline-unit.log)."; exit 1; }
-    print "  unit tests pass"
+  if (( ${#unit_secs} )); then
+    t0=$EPOCHREALTIME
+    run_suite "$BASE" "unit:${(j:,:)unit_secs}" "${LOGS}/baseline-unit.log" || { print "Baseline unit tests FAIL — fix them first (${LOGS}/baseline-unit.log)."; exit 1; }
+    print "  unit tests pass (${(j:,:)unit_secs}) in $(elapsed $t0)"
   fi
   if (( ${#mac_secs} )); then
+    t0=$EPOCHREALTIME
     run_suite "$BASE" "mac:${(j:,:)mac_secs}" "${LOGS}/baseline-mac.log" || { print "Baseline Mac tests FAIL — fix them first (${LOGS}/baseline-mac.log)."; exit 1; }
-    print "  Mac tests pass (${(j:,:)mac_secs})"
+    print "  Mac tests pass (${(j:,:)mac_secs}) in $(elapsed $t0)"
   fi
 fi
 
@@ -296,13 +321,15 @@ for e in "${todo[@]}"; do
   fi
   if (( CHECK )); then print -P "%F{green}  ✓ applies%f  ${name}"; rm -rf "$copy"; continue; fi
   log="${LOGS}/${name}.log"
-  if run_suite "$copy" "$suite" "$log"; then
+  t0=$EPOCHREALTIME
+  run_suite "$copy" "$suite" "$log"; rc=$?; took="$(elapsed $t0)"
+  if (( rc == 0 )); then
     survived=$(( survived + 1 )); bad+=("${name}: SURVIVED — ${why}")
-    print -P "%F{red}  ✗ SURVIVED%f ${name}  (${why}) — no test noticed; log: ${log}"
+    print -P "%F{red}  ✗ SURVIVED%f ${name}  (${why}) — no test noticed; ${took}; log: ${log}"
   else
     killed=$(( killed + 1 ))
     caught="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '✗ (\[FAIL\]|FAIL)' | head -2 | sed -E 's/^ *✗ (\[FAIL\]|FAIL) */"/; s/$/"/' | paste -sd ';' -)"
-    print -P "%F{green}  ✓ KILLED%f   ${name}  (${why})"
+    print -P "%F{green}  ✓ KILLED%f   ${name}  (${why})  %F{8}${took}%f"
     print -r -- "               caught by: ${caught:-the suite exited non-zero}"
   fi
   rm -rf "$copy"
@@ -312,7 +339,7 @@ if (( CHECK )); then
   print -P "\n%B  Mutants: $(( ${#todo} - stale )) apply, ${stale} stale%b"
   rm -rf "$LOGS"
 else
-  print -P "\n%B  Mutants: ${killed} killed, ${survived} survived, ${stale} stale%b  (logs: ${LOGS})"
+  print -P "\n%B  Mutants: ${killed} killed, ${survived} survived, ${stale} stale in $(elapsed $T_START)%b  (logs: ${LOGS})"
 fi
 (( ${#bad} )) && print -l "${bad[@]/#/  - }"
 (( survived == 0 && stale == 0 ))

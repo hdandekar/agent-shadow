@@ -7,6 +7,11 @@
 # release tests, because no tagged release exists to download.
 #
 # tests/mutants.zsh breaks the code on purpose and checks that these tests then fail.
+#
+#   zsh tests/unit_test.zsh                    all sections (make test)
+#   zsh tests/unit_test.zsh --only egress,vm   some sections (make test SECTIONS=egress,vm);
+#                                              the safety checks always run
+#   zsh tests/unit_test.zsh --list             list sections
 
 set -euo pipefail
 
@@ -14,6 +19,26 @@ SCRIPT_DIR="${${(%):-%x}:A:h}"
 REPO_ROOT="${SCRIPT_DIR:h}"
 BIN="${REPO_ROOT}/bin/agent-shadow"
 LIB="${REPO_ROOT}/lib/agent-shadow"
+
+# Section keys, in the order they run. A section reads only what the setup below defines,
+# never what an earlier section left behind, so any of them can run alone.
+SECTIONS=(install help registry rm integrity git egress traffic image engine mise env vm)
+ONLY=""
+while (( $# )); do
+  case "$1" in
+    --only) shift; ONLY="${1:-}" ;;
+    --list) print -l "${SECTIONS[@]}"; exit 0 ;;
+    *) print -u2 "Unknown option: $1"; exit 2 ;;
+  esac
+  shift
+done
+typeset -a selected=("${SECTIONS[@]}")
+if [[ -n "$ONLY" ]]; then
+  selected=(${(s:,:)ONLY})
+  for s in "${selected[@]}"; do
+    (( ${SECTIONS[(Ie)$s]} )) || { print -u2 "Unknown section '$s'. Sections: ${SECTIONS[*]}"; exit 2; }
+  done
+fi
 
 TEST_COUNT=0 PASS_COUNT=0 FAIL_COUNT=0
 
@@ -46,23 +71,38 @@ assert_contains() {
 assert_not_contains() {
   if [[ "$3" != *"$2"* ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Unexpected: '$2'"; fi
 }
-section() { print -P "\n%B[$1]%b"; }
+# Timing: each section prints how long it took when the next one starts (and at the end)
+zmodload zsh/datetime
+T_START=$EPOCHREALTIME SEC_NAME="" SEC_START=0
+elapsed() { printf "%.1fs" $(( EPOCHREALTIME - $1 )); }
+section_time() { [[ -n "$SEC_NAME" ]] && print -P "%F{8}  (${SEC_NAME}: $(elapsed $SEC_START))%f"; SEC_NAME=""; }
+# section <key> <title> : prints the heading and succeeds when the section was selected
+section() {
+  section_time
+  (( ${selected[(Ie)$1]} )) || return 1
+  SEC_NAME="$1" SEC_START=$EPOCHREALTIME
+  print -P "\n%B[$2]%b"
+}
 # rc_of <cmd...> : prints the command's exit code (output discarded)
 rc_of() { "$@" >/dev/null 2>&1 && print 0 || print $?; }
 sha() { if command -v shasum >/dev/null; then shasum -a 256 "$1" | awk '{print $1}'; else sha256sum "$1" | awk '{print $1}'; fi; }
 
-print -P "\n%B%F{blue}  agent-shadow host-only unit tests%f%b"
+# Shared by several sections
+v_code="$(zsh -c 'source "$1/helpers.zsh"; print -r -- "$AGENT_SHADOW_VERSION"' x "$LIB")"
+regfile="${XDG_CONFIG_HOME}/agent-shadow/workspaces"
 
-section "Safety"
+print -P "\n%B%F{blue}  agent-shadow host-only unit tests%f%b"
+[[ -n "$ONLY" ]] && print "  sections: ${(j:, :)selected}"
+
+print -P "\n%B[Safety]%b"   # always runs: no section may reach a real container CLI
 assert_equal "tests use the inert container stub, not the real CLI" "${SAFE_BIN}/container" "$(command -v container)"
 assert_equal "tests use the inert podman stub, not the real CLI" "${SAFE_BIN}/podman" "$(command -v podman)"
 assert_equal "tests use the inert docker stub, not the real CLI" "${SAFE_BIN}/docker" "$(command -v docker)"
 
 
-section "Version and installer"
+if section install "Version and installer"; then
 # ---------------------------------------------------------------------------
 # A release needs the code and the Homebrew formula to agree.
-v_code="$(zsh -c 'source "$1/helpers.zsh"; print -r -- "$AGENT_SHADOW_VERSION"' x "$LIB")"
 v_url="$(sed -n 's|.*archive/refs/tags/v\([0-9.]*\)\.tar\.gz.*|\1|p' "${REPO_ROOT}/Formula/agent-shadow.rb")"
 v_ftest="$(sed -n 's/.*"agent-shadow \([0-9.]*\)".*/\1/p' "${REPO_ROOT}/Formula/agent-shadow.rb")"
 assert_equal "version agrees: helpers.zsh, Formula url, Formula test" "${v_code} ${v_code} ${v_code}" "${v_code} ${v_url} ${v_ftest}"
@@ -101,9 +141,10 @@ out="$(cd "$LD_LIN" && PATH="${STUB}:${PATH}" HOME="${LD_LIN}/home" XDG_CONFIG_H
   XDG_DATA_HOME="${LD_LIN}/data" XDG_BIN_HOME="${LD_LIN}/bin" zsh "${CO}/install.sh" 2>&1)" && rc=0 || rc=$?
 assert_equal "./install.sh installs on Linux too" "0" "$rc"
 assert_contains "Linux install detects podman or docker" "Detected container engine:" "$out"
+fi
 
 # ---------------------------------------------------------------------------
-section "Help and completion list every command"
+if section help "Help and completion list every command"; then
 # ---------------------------------------------------------------------------
 cmds=(${(f)"$(sed -n 's/^    \([a-z][a-z-]*\)[|)].*/\1/p' "$BIN" | grep -vx 'version\|help')"})
 help_text="$("$BIN" help 2>&1)"
@@ -117,9 +158,10 @@ done
 assert_equal "dispatcher commands found (sanity)" "yes" "$( (( ${#cmds} >= 12 )) && print yes || print no )"
 assert_equal "every command is in 'agent-shadow help'" "" "${missing_help[*]}"
 assert_equal "every command is in the zsh completion" "" "${missing_comp[*]}"
+fi
 
 # ---------------------------------------------------------------------------
-section "Workspace registry"
+if section registry "Workspace registry"; then
 # ---------------------------------------------------------------------------
 reg() { "$BIN" register "$@" 2>&1; }
 assert_equal "register refuses /" "1" "$(rc_of "$BIN" register /)"
@@ -127,7 +169,6 @@ assert_equal "register refuses \$HOME" "1" "$(rc_of "$BIN" register "$HOME")"
 mkdir -p "${T}/x/myapp" "${T}/y/myapp" "${T}/z/My App!"
 reg "${T}/x/myapp" >/dev/null
 reg "${T}/y/myapp" >/dev/null
-regfile="${XDG_CONFIG_HOME}/agent-shadow/workspaces"
 assert_equal "two folders with the same name both stay registered" "2" "$(grep -c '|.*/myapp|' "$regfile")"
 assert_equal "two folders with the same name get different slugs" "2" "$(cut -d'|' -f1 "$regfile" | grep '^myapp' | sort -u | wc -l | tr -d ' ')"
 slug_y="$(grep "|${T:A}/y/myapp|" "$regfile" | cut -d'|' -f1)"
@@ -154,9 +195,10 @@ assert_equal "a background (start) container is recognised" "wheres-shadow backg
 assert_equal "a program name with dashes stays whole" "shadow script-sh" "$(owner agent-script-sh-shadow)"
 assert_equal "an egress proxy is recognised" "shadow proxy" "$(owner shadow-proxy-shadow)"
 assert_equal "another tool's agent-* container belongs to no workspace" "none" "$(owner agent-other)"
+fi
 
 # ---------------------------------------------------------------------------
-section "rm guardrail (the image's /usr/local/bin/rm, run on the host)"
+if section rm "rm guardrail (the image's /usr/local/bin/rm, run on the host)"; then
 # ---------------------------------------------------------------------------
 RMW="${T}/rmw"; mkdir -p "$RMW"
 # The real script, with its final `exec /bin/rm` replaced by an echo so nothing is deleted here
@@ -170,9 +212,10 @@ assert_equal "blocks trailing-slash and /. variants" "blocked blocked blocked bl
 assert_equal "blocks literal unexpanded globs" "blocked blocked" "$(rmw -rf '/*') $(rmw -rf '/root/*')"
 assert_equal "blocks combined flags (-Rf, -fr, --recursive)" "blocked blocked blocked" "$(rmw -Rf /workspace) $(rmw -fr /root) $(rmw --recursive /)"
 assert_equal "non-recursive rm is untouched" "allowed" "$(rmw /root/file.txt)"
+fi
 
 # ---------------------------------------------------------------------------
-section "Workspace → host change detection"
+if section integrity "Workspace → host change detection"; then
 # ---------------------------------------------------------------------------
 W="${T}/integ"; mkdir -p "${W}/.git/hooks" "${W}/.vscode"
 print '{"scripts":{}}' > "${W}/package.json"; print sample > "${W}/.git/hooks/pre-commit.sample"; print '{}' > "${W}/.vscode/tasks.json"
@@ -210,9 +253,10 @@ out="$(zsh -c 'source "$1/helpers.zsh"; source "$1/integrity.zsh"; b="$(_integri
 assert_contains "marks git-ignored files (not in git diff)" ".vscode/tasks.json   (git-ignored: not in git diff)" "$out"
 assert_contains "marks untracked files (not in git diff)" ".envrc   (untracked: not in git diff)" "$out"
 assert_contains "tracked files are not marked" "modified  package.json"$'\n' "$out"
+fi
 
 # ---------------------------------------------------------------------------
-section "Host git wrapper (real git; each case first proves plain git runs the program)"
+if section git "Host git wrapper (real git; each case first proves plain git runs the program)"; then
 # ---------------------------------------------------------------------------
 GH="${T}/githome"; GR="${GH}/repo"; MK="${GH}/marks"; mkdir -p "$GR" "$MK"
 (cd "$GR" && HOME="$GH" git init -q && HOME="$GH" git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init) >/dev/null 2>&1
@@ -249,9 +293,10 @@ c1="$([[ -e "${MK}/credential" ]] && print ran || print no)"; a1="$(ran askpass)
 c2="$([[ -e "${MK}/credential" ]] && print ran || print no)"; a2="$(ran askpass)"
 assert_equal "repo credential.helper: runs with plain git, not via agent-shadow git" "ran no" "$c1 $c2"
 assert_equal "repo core.askPass: runs with plain git, not via agent-shadow git" "ran no" "$a1 $a2"
+fi
 
 # ---------------------------------------------------------------------------
-section "Egress allowlist logic (the proxy itself is tested on a Mac)"
+if section egress "Egress allowlist logic (the proxy itself is tested on a Mac)"; then
 # ---------------------------------------------------------------------------
 eg() { zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; source "$1/egress.zsh"; eval "$2"' x "$LIB" "$1" 2>&1; }
 assert_equal "'*.npmjs.org' becomes an anchored pattern" '^(.*\.)?npmjs\.org$' "$(eg '_egress_glob_to_ere "*.npmjs.org"')"
@@ -299,9 +344,10 @@ out="$(eg '_egress_render demo 192.168.128.0/24
 assert_equal "proxy filter and traffic agree on every host ('*.astral.sh' covers astral.sh too)" \
   "astral.sh=match/match releases.astral.sh=match/match evilastral.sh=no/no astral.sh.evil.com=no/no registry.npmjs.org=match/match 1.2.3.4:443=no/no example.com=no/no " "$out"
 rm -f "${XDG_CONFIG_HOME}/agent-shadow/allowlist"
+fi
 
 # ---------------------------------------------------------------------------
-section "Traffic monitor (the image's scripts on tcpdump -n output as Apple container produces it)"
+if section traffic "Traffic monitor (the image's scripts on tcpdump -n output as Apple container produces it)"; then
 # ---------------------------------------------------------------------------
 TL="${T}/traffic.log"; : > "$TL"
 cat > "${T}/tcpdump.txt" <<'TCPDUMP'
@@ -331,14 +377,16 @@ assert_equal "records DNS answers from Docker embedded DNS (127.0.0.11)" $'DNS\t
 sleep 1.5
 assert_equal "a connection is recorded while tcpdump is still running (not only when it stops)" $'DNS\tlive.example' "$(cut -f2,3 "$TL")"
 wait
+fi
 
 # ---------------------------------------------------------------------------
-section "Image template (what init builds, and when an image counts as outdated)"
+if section image "Image template (what init builds, and when an image counts as outdated)"; then
 # ---------------------------------------------------------------------------
 im() { zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; source "$1/image.zsh"; eval "$2"' x "$LIB" "$1" 2>&1; }
 CTX="${T}/ctx"
 im "_image_context ubuntu24 '${CTX}'" >/dev/null
 assert_contains "base image installs libatomic1 for Node.js 26" "libatomic1" "$(grep 'apt-get install' "${CTX}/Containerfile")"
+assert_contains "Containerfile pins x86_64/amd64 mise alongside arm64" "MISE_SHA256_X64" "$(cat "${CTX}/Containerfile")"
 missing=""
 for f in ${(f)"$(sed -n 's/^COPY //p' "${CTX}/Containerfile" | awk '{ for (i = 1; i < NF; i++) print $i }')"}; do
   [[ -f "${CTX}/${f}" ]] || missing+="${f} "
@@ -403,15 +451,15 @@ out="$(im '
   _image_ensure proxy agent-proxy:latest 1
 ')"
 assert_contains "init resets Apple container builder and retries on read-only builder error" "build-retried" "$out"
+fi
 
-section "Container engine abstraction (Linux podman & docker)"
+if section engine "Container engine abstraction (Linux podman & docker)"; then
 # ---------------------------------------------------------------------------
 eng() { zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; eval "$2"' x "$LIB" "$1" 2>&1; }
 assert_equal "AGENT_SHADOW_ENGINE selects podman or docker explicitly" "podman docker" \
   "$(AGENT_SHADOW_ENGINE=podman eng 'print -r -- "$AGENT_ENGINE"') $(AGENT_SHADOW_ENGINE=docker eng 'print -r -- "$AGENT_ENGINE"')"
 assert_equal "unsupported AGENT_SHADOW_ENGINE is rejected" "1" \
   "$(rc_of env AGENT_SHADOW_ENGINE=bogus zsh -c 'source "$1/helpers.zsh"' x "$LIB")"
-assert_contains "Containerfile pins x86_64/amd64 mise alongside arm64" "MISE_SHA256_X64" "$(cat "${CTX}/Containerfile")"
 assert_contains "podman session args pass --userns=keep-id:uid=1000,gid=1000 --user 0:0 --cap-add=NET_RAW for non-root host user" "--userns=keep-id:uid=1000,gid=1000 --user 0:0 --cap-add=NET_RAW" \
   "$(AGENT_SHADOW_ENGINE=podman eng 'id() { print 1001; }; _eng_session_args; print -r -- "${reply[*]}"')"
 assert_contains "docker session args pass AGENT_HOST_UID for non-root host user" "AGENT_HOST_UID=1001" \
@@ -426,8 +474,9 @@ assert_contains "docker proxy connects second network via network connect" "dock
 assert_contains "docker proxy starts after connecting both networks" "docker start shadow-proxy-demo" "$out"
 assert_equal "docker _container_ips filters out 'invalid IP' and keeps real IPs" "172.19.0.2" \
   "$(AGENT_SHADOW_ENGINE=docker eng '_eng() { printf "172.19.0.2\ninvalid IP\n"; }; _container_ips demo')"
+fi
 
-section "mise in a session (the image's profile.sh, sourced by bash on the host)"
+if section mise "mise in a session (the image's profile.sh, sourced by bash on the host)"; then
 # ---------------------------------------------------------------------------
 # A read-only stand-in for /opt/mise, a writable project data dir, and a `mise` that reports its call.
 MS="${T}/mise-session"; mkdir -p "${MS}/store" "${MS}/data" "${MS}/bin"
@@ -454,15 +503,17 @@ assert_contains "the project's own shims come first on PATH" "/home/agent/.local
 chmod 755 "${MS}/store"
 out="$(msh 'mise use -g node@24')"
 assert_contains "with write access (agent-shadow tools) mise use -g runs" "REAL mise use -g node@24" "$out"
+fi
 
-section "Session environment (--env)"
+if section env "Session environment (--env)"; then
 # ---------------------------------------------------------------------------
 out="$(HOSTSET=fromhost zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; source "$1/session.zsh"
   unset NOT_ON_HOST 2>/dev/null || true; _session_reset; S_ENV=(A=1 HOSTSET NOT_ON_HOST); _session_env_args; print -r -- "${reply[*]}"' x "$LIB" 2>&1)"
 assert_equal "--env KEY=VAL and --env KEY (set on the host) arrive; --env KEY unset on the host is left out, no error" \
   "--env A=1 --env HOSTSET=fromhost" "$out"
+fi
 
-section "Project VM sessions (the keeper and session scripts, run as real processes on the host)"
+if section vm "Project VM sessions (the keeper and session scripts, run as real processes on the host)"; then
 # ---------------------------------------------------------------------------
 # The same sh scripts the VM runs (session.zsh), with the run dir in a temp folder and `env`
 # standing in for as-agent. Whether the VM then really stops is tested on a Mac (e2e "run").
@@ -518,6 +569,8 @@ out="$(zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; _eng() { print 
 assert_contains "a VM started by run is removed when it ends (--rm)" "run --detach --rm --name agent-demo img:1 /bin/sh -c" "${out%%SPLIT*}"
 assert_contains "a VM started by start is kept until stop (keep, no --rm)" "agent-shadow-keeper keep" "${out#*SPLIT}"
 assert_not_contains "…and not removed on its own" "--rm" "${out#*SPLIT}"
+fi
 
-print -P "\n%B  Unit results: ${PASS_COUNT} passed, ${FAIL_COUNT} failed (total ${TEST_COUNT})%b\n"
+section_time
+print -P "\n%B  Unit results: ${PASS_COUNT} passed, ${FAIL_COUNT} failed (total ${TEST_COUNT}) in $(elapsed $T_START)%b\n"
 (( FAIL_COUNT == 0 ))

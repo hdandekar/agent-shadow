@@ -2,6 +2,11 @@
 
 The real end-to-end suite lives in [tests/e2e_test.zsh](../tests/e2e_test.zsh) ([tests/mac_e2e_test.zsh](../tests/mac_e2e_test.zsh) wraps it for macOS). The checks cover what agent-shadow decides (the flags it passes, the files it writes, what it refuses, which containers it touches) against a real container engine (Apple `container` on macOS, or `podman` / `docker` on Linux). Host-only `make test` and `make mutants` run in CI on macOS and Linux, and `make e2e-linux` (Docker and Podman) runs in CI on Ubuntu; Apple `container` tests (`make e2e`) only run on a real Mac.
 
+The host-only tests have sections too: `make test SECTIONS=egress,vm` runs only those
+(`zsh tests/unit_test.zsh --list` names them; the safety checks always run). `make mutants` runs each
+host-only mutant against just the sections named for it (`unit:egress` in tests/mutants.zsh), so
+a mutant counts as caught only when the test meant for it fails, and the whole run takes minutes.
+
 ## Before you start
 
 - **macOS (`make e2e`):** macOS 26 or later, Apple `container` installed and running (`container system status`).
