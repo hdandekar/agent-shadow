@@ -131,8 +131,10 @@ COMMANDS
                 gpg program pinned to your own config. Not a safe way to work in an untrusted repo.
   doctor      Check the host, container engine, images and volumes.
   uninstall   [--purge] [--yes]
-                Remove the projects' containers and volumes and the config. --purge also removes
-                images, toolchains and shadow-net. Homebrew: run this before `brew uninstall`.
+                Remove the projects' containers and volumes and the config, one step at a time, asking
+                before each (--yes: all). --purge also removes images, toolchains and shadow-net.
+                If anything is left, the config stays so it can be run again. Homebrew: run this
+                before `brew uninstall`.
   man         This manual.        version     Print the version.        help     The short help.
 
 RUN AND START OPTIONS (before the program name)

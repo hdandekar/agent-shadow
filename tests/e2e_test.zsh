@@ -168,6 +168,9 @@ PFX="e2e${E2E_ID}"
 ROOT="${${TMPDIR:-/tmp}%/}/agent-shadow-${PFX}"
 mkdir -p "$ROOT"; ROOT="${ROOT:A}"
 export XDG_CONFIG_HOME="${ROOT}/config"
+# Image records (which template built the test images) per engine, kept between runs: Docker and
+# Podman on one machine each have their own images, and the user's own state isn't touched
+export XDG_STATE_HOME="${HOME}/.local/state/agent-shadow-e2e/${ENG}"
 export AGENT_SHADOW_MISE_VOLUME="${E2E_MISE_VOLUME:-shadow-e2e-mise}"
 export AGENT_SHADOW_IMAGE_PREFIX=shadow-e2e
 BASE_IMG="shadow-e2e-base:ubuntu24" PROXY_IMG="shadow-e2e-proxy:latest"
@@ -572,10 +575,22 @@ sec_uninstall() {
   command "$ENG" run -d --name "$fc" "$BASE_IMG" sleep 600 >/dev/null 2>&1
   check "unrelated volume/network/container with agent-shadow-like names exist" \
     'exists_volume "$fv" && exists_network "$fn" && running "$fc"'
+  # A container agent-shadow doesn't own holds a workspace's home volume: its removal fails
+  local hold="${PFX}hold"
+  command "$ENG" run -d --name "$hold" --volume "home-${S2}:/x" "$BASE_IMG" sleep 600 >/dev/null 2>&1
+  local -a uninstall=("${ienv[@]}" AGENT_SHADOW_ENGINE="$ENG" AGENT_SHADOW_IMAGE_PREFIX=shadow-e2e
+                      AGENT_SHADOW_MISE_VOLUME="$AGENT_SHADOW_MISE_VOLUME" "${P}/bin/agent-shadow" uninstall --yes)
 
-  sh_ "${ienv[@]}" AGENT_SHADOW_ENGINE="$ENG" AGENT_SHADOW_IMAGE_PREFIX=shadow-e2e AGENT_SHADOW_MISE_VOLUME="$AGENT_SHADOW_MISE_VOLUME" \
-    "${P}/bin/agent-shadow" uninstall --yes
-  expect_rc "agent-shadow uninstall --yes succeeds" 0
+  sh_ "${uninstall[@]}"
+  expect_nonzero "uninstall fails when something can't be removed (a volume still in use)"
+  expect_in "…names it" "Could not remove volume home-${S2}"
+  check "…removes the rest" '! exists_volume "home-${S1}" && ! exists_container "agent-${S1}"'
+  check "…and keeps the config and the program, so running it again can find what is left" \
+    '[[ -e "${XDG_CONFIG_HOME}/agent-shadow" && -e "${P}/bin/agent-shadow" ]]'
+  eng_stop "$hold"; command "$ENG" rm -f "$hold" >/dev/null 2>&1
+
+  sh_ "${uninstall[@]}"
+  expect_rc "agent-shadow uninstall --yes succeeds (run again once nothing holds the volume)" 0
   check "workspace container removed" '! exists_container "agent-${S1}"'
   check "workspace home volumes removed" '! exists_volume "home-${S1}" && ! exists_volume "home-${S2}"'
   check "isolated workspace network removed" '! exists_network "shadow-${S2}-net"'

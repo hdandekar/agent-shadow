@@ -287,9 +287,12 @@ agent-shadow uninstall --purge           # ... and the images, toolchains and sh
 brew uninstall agent-shadow
 ```
 
-`uninstall` asks first (`--yes` skips the question) and touches only what belongs to registered projects, so other
-tools' containers are left alone. Without `--purge` it keeps the images and toolchains, so a reinstall is ready
-at once.
+`uninstall` goes one step at a time (containers, home volumes, toolchains, networks, images, config) and asks
+before each (`--yes` answers yes to all). It touches only what belongs to registered projects, so other tools'
+containers are left alone. Without `--purge` it keeps the images and toolchains, so a reinstall is ready at once;
+`--purge` also removes the test suite's images and toolchain volume (`shadow-e2e-*`). If something is kept or
+can't be removed (it says why), the config stays: it lists the projects, so running `uninstall` again finds the
+rest. Run `brew uninstall` only after that.
 
 ---
 

@@ -30,7 +30,9 @@ Ctrl-C. It keeps its own registry and approvals in a temp folder, so your worksp
 its own toolchain volume `shadow-e2e-mise` (kept so node is downloaded once; `E2E_CLEAN_MISE=1` removes
 it), so your `mise-store` isn't touched. It builds its own images `shadow-e2e-base:ubuntu24` and
 `shadow-e2e-proxy:latest` from this checkout (the first time, and again whenever the template changed) and keeps
-them (`E2E_CLEAN_IMAGES=1` removes them): your `agent-base`/`agent-proxy` images are never rebuilt. `shadow-net`
+them (`E2E_CLEAN_IMAGES=1` removes them): your `agent-base`/`agent-proxy` images are never rebuilt. Which
+template built them is recorded per engine in `~/.local/state/agent-shadow-e2e/<engine>/`, so Docker and Podman on
+one machine each rebuild their own. `shadow-net`
 is created if missing and never removed. Approval dialogs are suppressed.
 
 | Section | agent-shadow behaviour each check protects |
@@ -46,7 +48,7 @@ is created if missing and never removed. Approval dialogs are suppressed.
 | traffic | a host not on the allowlist is listed; `'*.example.org'` covers `example.org` exactly as in the proxy; a connection to the Mac (gateway) is listed and labelled; `--all`, `--clear` |
 | doctor | finds the images; reports a registered folder that is gone; reports an image built from an older template, and `run` warns about it but still runs |
 | stopall | `stop --all` stops workspace containers and leaves another `agent-*` container running; `tools --stop` refuses while that container runs and leaves it alone |
-| uninstall | `./install.sh` installs a working command; `agent-shadow uninstall --yes` removes the workspaces' containers, volumes and isolated networks, the CLI and config, and keeps unrelated `agent-*`/`home-*`/`shadow-*` resources, the images, the toolchain volume and `shadow-net` |
+| uninstall | `./install.sh` installs a working command; `agent-shadow uninstall --yes` reports a volume it can't remove (still in use) and then keeps the config and the program, and once run again removes the workspaces' containers, volumes and isolated networks, the CLI and config, and keeps unrelated `agent-*`/`home-*`/`shadow-*` resources, the images, the toolchain volume and `shadow-net` |
 
 **Reading the result:** every line is `✓ PASS`, `✗ FAIL` or `- SKIP (reason)`; nothing only warns.
 A failure prints the command, its exit code and the last 25 lines of its output. The run ends with

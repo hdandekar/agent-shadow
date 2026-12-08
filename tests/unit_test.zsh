@@ -629,6 +629,39 @@ out="$(vmj)" || true
 assert_contains "a VM from an earlier version (no session tracking) is named, with how to stop it" \
   "agent-shadow stop demo" "$out"
 assert_not_contains "…and neither joined nor replaced" "JOIN" "$out"
+
+# _vm_boot: two commands that both found no VM boot one at the same moment. The engine's
+# `run` fails here as the loser's does (name in use, the winner's VM listed); VMB_FAIL=real: a
+# failure with no VM of that name. The real join script runs, as above.
+vmb() {
+  AGENT_SHADOW_RUNDIR="${T}/vmj/run" VMJ="${T}/vmj" zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"
+    _container_names() { [[ -e $VMJ/${${1:+all}:-listed} ]] && print agent-demo; }
+    _eng() {
+      print -r -- "$*" >> $VMJ/eng
+      case "$1" in
+        run)  [[ -n ${VMB_FAIL:-} ]] || { : > $VMJ/listed; : > $VMJ/all; }
+              print -u2 "Error: the container name is already in use"; return 1 ;;
+        exec) shift 2; "$@" ;;
+      esac
+    }
+    sleep() { [[ ${VMB_FAIL:-} == late ]] && { : > $VMJ/listed; : > $VMJ/all; }; :; }
+    _vm_boot 0 agent-demo img:1 --name agent-demo && print STARTED || print "JOINED ${VM_CLAIM}"' x "$LIB" 2>&1
+}
+vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
+out="$(vmb)"
+assert_contains "two runs boot the project VM at once: the one that loses joins the other's (no 'name already in use')" \
+  "JOINED " "$out"
+assert_not_contains "…without the engine's error" "already in use" "$out"
+assert_equal "a VM left behind is removed without --force (it could be one another run has just started)" \
+  "rm agent-demo" "$(grep '^rm ' "${T}/vmj/eng" | sort -u)"
+vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
+out="$(VMB_FAIL=late vmb)"
+assert_contains "…also when the other VM is listed only a moment after its name is taken (Docker)" "JOINED " "$out"
+vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
+out="$(VMB_FAIL=real vmb)" || true
+assert_contains "a VM that really can't start is reported, with the engine's error" \
+  "already in use" "$out"
+assert_contains "…and the VM's name" "Could not start the project VM 'agent-demo'" "$out"
 fi
 
 section_time

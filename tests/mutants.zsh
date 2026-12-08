@@ -78,6 +78,19 @@ m vm-join-unlocked unit:vm lib/agent-shadow/session.zsh \
 m vm-probe-failure-is-gone unit:vm lib/agent-shadow/session.zsh \
   '        0) VM_CLAIM="$claim"; return 0 ;;' '        0) VM_CLAIM="$claim"; return 0 ;; 1) return 1 ;;' \
   "a VM that can't run a command yet is taken as gone and a second one is booted (container already exists)"
+m vm-boot-race-fails unit:vm lib/agent-shadow/session.zsh \
+  '    _vm_joinable "$name" && return 1' '    break' \
+  "two runs that find no VM at the same moment: the second fails (container name already in use)"
+m vm-boot-force-rm unit:vm lib/agent-shadow/session.zsh \
+  '    _eng_rm "$name"' '    _eng_rm -f "$name"' \
+  "starting the project VM kills one another run has just started (and its session)"
+m vm-boot-no-wait-for-listing unit:vm lib/agent-shadow/session.zsh \
+  '      sleep 0.5
+    done
+    (( listed )) || break' '      break
+    done
+    (( listed )) || break' \
+  "two runs at once on Docker: the second fails because the first's VM isn't listed yet (name already in use)"
 
 m mise-global-in-session unit:mise lib/agent-shadow/image/profile.sh \
   'for a in "$@"; do case "$a" in -g|--global) global=1 ;; esac; done' 'true' \
@@ -210,6 +223,9 @@ m uninstall-unscoped mac:uninstall lib/agent-shadow/cmd_uninstall.zsh \
   '  for c in ${(f)"$(_container_names -a)"}; do _shadow_owns_container "$c" && cnames+=("$c"); done' \
   '  for c in ${(f)"$(_container_names)"}; do [[ "$c" == agent-* ]] && cnames+=("$c"); done' \
   "uninstall removes other tools' agent-* containers"
+m uninstall-forgets-leftovers mac:uninstall lib/agent-shadow/cmd_uninstall.zsh \
+  '    (( ${UNINSTALL_KEPT[(Ie)$v]} || ${UNINSTALL_FAILED[(Ie)$v]} )) && left=1' '    true' \
+  "uninstall deletes the registry while volumes it couldn't remove are left (nothing finds them again)"
 
 m prompt-no-workspace mac:run lib/agent-shadow/session.zsh \
   '  a+=(--env "AGENT_SHADOW_WORKSPACE=${slug}")' '  true' \

@@ -99,9 +99,12 @@ cmd_run() {
     # --env/--env-file go to this session only (on exec), not into the shared VM
     _session_container_args "$cname" "$net" "$workspace_root" "$slug" "$distro" /workspace 0
     vm_args=("${reply[@]}" "${egress_env[@]}")
-    _eng_rm -f "$cname"                   # a stopped one with the same name
     _info "Starting sandbox container…"   # the VM boot is silent and takes a few seconds
-    _vm_create 0 "$tag" "${vm_args[@]}" || _die "Could not start the project VM '${cname}'."
+    if ! _vm_boot 0 "$cname" "$tag" "${vm_args[@]}"; then
+      # Another session of this workspace started it at the same moment: this one joined it
+      _require_same_network "$cname" "$net" "Stop it and run again:  agent-shadow stop ${slug}"
+      _info "Attaching to ${cname} (another session of this workspace started it just now)"
+    fi
   fi
 
   # Non-interactive commands (`run bash -c …`) get live egress progress lines;

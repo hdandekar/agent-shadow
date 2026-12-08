@@ -238,6 +238,31 @@ _vm_create() {
   _run run --detach "${rm[@]}" "$@" "$tag" /bin/sh -c "$VM_KEEPER_SH" agent-shadow-keeper "${mode[@]}" >/dev/null
 }
 
+# _vm_boot <keep:0|1> <name> <tag> <container args…> : start project VM <name> when _vm_joinable
+# found none. 0 = started; 1 = another `run`/`start` of the workspace started it at the same moment
+# (both saw no VM), and this one joined it instead (VM_CLAIM set, as after _vm_joinable).
+# A stopped one left behind is removed first, never with --force: that would kill a VM another
+# command has just started, with its session.
+_vm_boot() {
+  local keep="$1" name="$2" tag="$3" err="" i j listed
+  shift 3
+  for (( i = 0; i < 3; i++ )); do
+    _eng_rm "$name"
+    err="$(_vm_create "$keep" "$tag" "$@" 2>&1)" && return 0
+    # Lost to another command's VM? The engine takes the name before it lists that container
+    # (Docker: "name already in use", while `ps -a` doesn't show it yet), so give it 3 s to appear.
+    listed=0
+    for (( j = 0; j < 6; j++ )); do
+      _container_names -a | grep -xF -- "$name" >/dev/null && { listed=1; break; }
+      sleep 0.5
+    done
+    (( listed )) || break                 # no other VM: a real failure
+    _vm_joinable "$name" && return 1
+  done
+  [[ -n "$err" ]] && print -u2 -r -- "$err"
+  _die "Could not start the project VM '${name}'."
+}
+
 # _vm_keep <name> : make a running VM a background one, kept until `stop`
 _vm_keep() { _eng exec "$1" /bin/sh -c ': > "${AGENT_SHADOW_RUNDIR:-/tmp/.agent-shadow}/keep"' >/dev/null 2>&1 || true; }
 

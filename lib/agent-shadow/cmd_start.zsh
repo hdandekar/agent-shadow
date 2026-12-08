@@ -28,17 +28,10 @@ cmd_start() {
     _die "Base image '${tag}' not found.\n  Run 'agent-shadow init --distro ${distro}' first to build it."
 
   if _vm_joinable "$cname"; then
-    _require_same_network "$cname" "$net" "Stop it and start again:  agent-shadow stop ${slug}"
-    # A VM started by `run` ends with its last session: from now on keep it until `stop`
-    _vm_keep "$cname"
-    _integrity_save "$slug" "$workspace_root"
-    _ok "Workspace container '${cname}' is already running; it stays until 'agent-shadow stop'."
-    _info "Connect to it with:  agent-shadow connect"
-    _info "Stop it with:        agent-shadow stop"
+    _start_keep_running "$cname" "$net" "$slug" "$workspace_root"
     return 0
   fi
   _image_warn_if_stale "$distro" "$tag"
-  _eng_rm -f "$cname"   # a stopped one with the same name
 
   _heading "agent-shadow start"
   _info "Workspace : ${workspace_root} → /workspace"
@@ -57,11 +50,28 @@ cmd_start() {
   fi
 
   _integrity_save "$slug" "$workspace_root"   # baseline for the change check in `stop`
-  _vm_create 1 "$tag" "${run_args[@]}"
+  if ! _vm_boot 1 "$cname" "$tag" "${run_args[@]}"; then
+    # A `run` of this workspace started it at the same moment: keep that one
+    _start_keep_running "$cname" "$net" "$slug" "$workspace_root"
+    return 0
+  fi
   _ok "Workspace container '${cname}' started in background."
   _info "Connect anytime with: agent-shadow connect"
   _info "Run agents with:      agent-shadow run <agent>"
   _info "Stop container with:  agent-shadow stop"
   (( egress_active )) && _info "Approve outbound hosts: agent-shadow egress watch   (run in a second terminal)"
   return 0
+}
+
+# _start_keep_running <name> <network> <slug> <root> : `start` found the project VM running (a `run`
+# session's, or one started at the same moment): keep it until `stop` instead of starting another
+_start_keep_running() {
+  local cname="$1" net="$2" slug="$3" root="$4"
+  _require_same_network "$cname" "$net" "Stop it and start again:  agent-shadow stop ${slug}"
+  # A VM started by `run` ends with its last session: from now on keep it until `stop`
+  _vm_keep "$cname"
+  _integrity_save "$slug" "$root"
+  _ok "Workspace container '${cname}' is already running; it stays until 'agent-shadow stop'."
+  _info "Connect to it with:  agent-shadow connect"
+  _info "Stop it with:        agent-shadow stop"
 }
