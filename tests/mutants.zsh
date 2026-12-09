@@ -157,6 +157,19 @@ m docker-ips-keep-invalid unit:engine lib/agent-shadow/engine.zsh \
 m install-blocks-linux unit:install install.sh \
   'if [[ "$host_os" != (Darwin|Linux) ]]; then' 'if [[ "$host_os" != Darwin ]]; then' \
   "install.sh refuses Linux hosts"
+m usage-counts-foreign-volumes unit:usage lib/agent-shadow/cmd_usage.zsh \
+  '    elif [[ "$v" == home-?* ]] && (( ${slugs[(Ie)${v#home-}]} )); then' '    elif [[ "$v" == home-?* ]]; then' \
+  "usage counts other tools' home-* volumes as agent-shadow's"
+m usage-shared-part-twice unit:usage lib/agent-shadow/cmd_usage.zsh \
+  'NF == 2 && $2 ~ /^[0-9]+$/ && !seen[$1]++ { t += $2 }' 'NF == 2 && $2 ~ /^[0-9]+$/ { t += $2 }' \
+  "usage counts an image snapshot two images share twice"
+m usage-volume-capacity unit:usage lib/agent-shadow/engine.zsh \
+  $'kb="$(command du -sk -x "$1" 2>/dev/null | awk \'NR == 1 { print $1 }\')" || true' \
+  $'kb="$(command find "$1" -type f -exec cat {} + 2>/dev/null | wc -c | awk \'{ print int($1 / 1024) }\')" || true' \
+  "usage reports a volume's capacity (a sparse disk image's length) instead of what it holds"
+m usage-unknown-as-zero unit:usage lib/agent-shadow/engine.zsh \
+  $'_dir_bytes() {\n  [[ -d "$1" ]] || return 0' $'_dir_bytes() {\n  [[ -d "$1" ]] || { print 0; return 0; }' \
+  "usage shows a size it could not find as 0 instead of unknown"
 
 # ---- real Mac (tests/mac_e2e_test.zsh --only <sections>) -------------------------------------
 m stop-skips-change-check mac:lifecycle lib/agent-shadow/cmd_stop.zsh \

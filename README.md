@@ -326,6 +326,7 @@ rest. Run `brew uninstall` only after that.
 | `wash [dir] [--force]` | Empty the project's `/home/agent` |
 | `tools [--stop] <mise args…>` | Run mise with write access to the toolchains (`--stop`: stop running sessions first) |
 | `list` | Registered projects and what's running in each (`background` for the project's VM, `proxy`) |
+| `usage` | Disk space of agent-shadow's images, toolchain and home volumes and containers, its total, and the engine's total for everything (on macOS measured in Apple container's data folder; `?` when not found) |
 | `traffic [dir] [--all] [--follow] [--clear]` | Recorded DNS lookups and connections |
 | `egress [dir] list \| allow <host> \| revoke <host> \| watch` | Approvals for `--isolated` projects |
 | `git <args…>` | Host git with repository hooks and helpers pinned |
