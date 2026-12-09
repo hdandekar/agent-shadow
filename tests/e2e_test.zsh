@@ -26,7 +26,7 @@ set -uo pipefail
 SCRIPT_DIR="${${(%):-%x}:A:h}"
 REPO_ROOT="${SCRIPT_DIR:h}"
 BIN="${REPO_ROOT}/bin/agent-shadow"
-SECTIONS=(tools run lifecycle network egress wash registry traffic doctor stopall uninstall)
+SECTIONS=(tools run lifecycle network egress wash registry traffic usage doctor stopall uninstall)
 
 ONLY="" KEEP=0
 while (( $# )); do
@@ -310,12 +310,31 @@ sec_run() {
 
   # One VM per project, shared by its sessions (`run claude` in one terminal, `run bash` in another).
   # On Apple container a second VM of the project would fail on home-<slug> (VZErrorDomain Code=2).
-  (cd "$W1" && "$BIN" run --env E2E_SECRET=first sleep 25 >/dev/null 2>&1 </dev/null) &
+  # The previous step's VM closes a few seconds after its program ends. Start only once it is gone:
+  # otherwise the first program waits for it, and the second run, arriving between the old VM and
+  # the new one, takes the "started it just now" path (seen on the Mac and on Podman).
+  wait_for "the previous step's project VM to end" '! exists_container "agent-${S1}"' 20
+  check "no project VM is left from the previous step" '! exists_container "agent-${S1}"'
+  local first_log="${ROOT}/first-session.log"
+  (cd "$W1" && "$BIN" run --env E2E_SECRET=first sleep 25 >"$first_log" 2>&1 </dev/null) &
   local first=$!
-  wait_for "the first session's project VM to run" 'running "agent-${S1}"' 60
+  # Wait until the first session runs inside its VM, not only until the VM is listed (it can still
+  # be booting). If it never gets there, say so and show the first program's output.
+  first_in_vm() {
+    command "$ENG" exec "agent-${S1}" /bin/sh -c \
+      'ls /tmp/.agent-shadow/sessions 2>/dev/null | grep -v "^claim-" | grep . >/dev/null' >/dev/null 2>&1
+  }
+  wait_for "the first session to run in its project VM" 'first_in_vm || ! kill -0 "$first" 2>/dev/null' 120
+  LAST="(cd ${W1:t} && agent-shadow run --env E2E_SECRET=first sleep 25) in the background"
+  OUT="$(cat "$first_log" 2>/dev/null)"; RC="$(kill -0 "$first" 2>/dev/null && print running || print ended)"
+  check "the first program's session is running in the project VM before the second starts" 'first_in_vm'
   as run bash -c 'echo "SECOND-OK S=${E2E_SECRET:-none}"'
   expect_in "a second program runs while another program's session runs in the same project" "SECOND-OK"
-  expect_in "…in the same project VM (it joins, doesn't boot a second one)" "attaching to agent-${S1}"
+  # Joined the running VM directly ("run (attaching to …)"), not through the fallback for two runs
+  # that both found no VM ("… started it just now"): that one is also where a run that never
+  # joins ends up (mutant second-program-new-vm).
+  expect_in "…in the same project VM: it finds the running VM and joins it" "agent-shadow run (attaching to agent-${S1})"
+  expect_not_in "…without first taking it for no VM (the 'started it just now' fallback)" "started it just now"
   expect_in "--env of one session doesn't reach the others (it isn't baked into the shared VM)" "S=none"
   check "the first session goes on after the second ends" 'kill -0 "$first" 2>/dev/null'
   # Two projects at once: their VMs share the read-only toolchains (mise-store)
@@ -509,6 +528,31 @@ sec_traffic() {
   as traffic
   expect_in "--clear empties the record" "No external network calls recorded"
   rm -f "${XDG_CONFIG_HOME}/agent-shadow/allowlist"
+}
+
+# ---------------------------------------------------------------------------
+sec_usage() {
+  section "usage: disk space of agent-shadow's own images, volumes and containers"
+  CWD="$W1"; as start; need "start a workspace container"
+  local fv="home-${PFX}frgn"
+  command "$ENG" volume create "$fv" >/dev/null 2>&1
+  CWD="$ROOT"; as usage
+  expect_rc "usage succeeds" 0
+  # sized <name> [nonzero] : a row for <name> with a size found (not ?), optionally above zero
+  sized() {
+    print -r -- "$OUT" | awk -v n="$1" -v nz="${2:-}" '
+      $1 == n && $NF != "?" && $(NF-1) ~ /^[0-9.]+$/ && (nz == "" || $(NF-1) + 0 > 0) { f = 1 } END { exit !f }'
+  }
+  check "the base image is listed with its size" 'sized "$BASE_IMG" nonzero'
+  check "the proxy image is listed with its size" 'sized "$PROXY_IMG" nonzero'
+  check "the toolchain volume is listed with its size" 'sized "$AGENT_SHADOW_MISE_VOLUME" nonzero'
+  check "each workspace's home volume is listed with its size" 'sized "home-${S1}" && sized "home-${S2}"'
+  check "the running workspace container is listed with its size" 'sized "agent-${S1}"'
+  expect_not_in "an unrelated home-* volume is not listed" "$fv"
+  expect_not_in "every size was found (none unknown)" "sizes shown as ? are not included"
+  expect_in "agent-shadow's total" "agent-shadow uses "
+  expect_in "the engine's total for everything" "All of "
+  command "$ENG" volume rm "$fv" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------------------

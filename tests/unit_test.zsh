@@ -22,7 +22,7 @@ LIB="${REPO_ROOT}/lib/agent-shadow"
 
 # Section keys, in the order they run. A section reads only what the setup below defines,
 # never what an earlier section left behind, so any of them can run alone.
-SECTIONS=(install help registry rm integrity git egress traffic image engine mise env vm)
+SECTIONS=(install help registry rm integrity git egress traffic image engine usage mise env vm)
 ONLY=""
 while (( $# )); do
   case "$1" in
@@ -474,6 +474,49 @@ assert_contains "docker proxy connects second network via network connect" "dock
 assert_contains "docker proxy starts after connecting both networks" "docker start shadow-proxy-demo" "$out"
 assert_equal "docker _container_ips filters out 'invalid IP' and keeps real IPs" "172.19.0.2" \
   "$(AGENT_SHADOW_ENGINE=docker eng '_eng() { printf "172.19.0.2\ninvalid IP\n"; }; _container_ips demo')"
+fi
+
+if section usage "Disk usage (agent-shadow usage): what counts, and how sizes are read"; then
+# ---------------------------------------------------------------------------
+# What each engine really reports is checked by the E2E suites; here: selection, units, du on real files.
+UC="${T}/usage"; mkdir -p "${UC}/config/agent-shadow" "${UC}/apple/volumes/home-app" "${UC}/apple/volumes/sparse"
+print 'app|/x/app|ubuntu24|shadow-net' > "${UC}/config/agent-shadow/workspaces"
+us() {
+  XDG_CONFIG_HOME="${UC}/config" AGENT_SHADOW_CONTAINER_DATA="${UC}/apple" zsh -c '
+    set -euo pipefail; source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"
+    source "$1/cmd_usage.zsh"; eval "$2"' x "$LIB" "$1" 2>&1
+}
+assert_equal "sizes as the engines print them are read in bytes" "0 1200 42100000 4330000000 1610612736 512" \
+  "$(us 'local -a r=(); for s in 0B 1.2kB 42.1MB "4.33 GB" 1.5GiB 512B; do r+=("$(_size_to_bytes "$s")"); done; print -r -- "${r[*]}"')"
+assert_equal "bytes are shown in the engines' decimal units; unknown as ?" "189 MB|1.66 GB|0 B|?" \
+  "$(us 'print -r -- "$(_human_bytes 188936803)|$(_human_bytes 1659895808)|$(_human_bytes 0)|$(_human_bytes "")"')"
+out="$(us 'print -l home-app home-other home-appx home- mise-store shadow-e2e-mise foo | _usage_pick_volumes')"
+assert_equal "volumes: a registered workspace's home and the toolchains; not home-* of other tools" \
+  "home-app	app|mise-store	(toolchains, shared)" "${(j:|:)${(f)out}}"
+out="$(us 'print -l agent-app shadow-proxy-app agent-bash-app agent-other buildkit | _usage_pick_containers')"
+assert_equal "containers: a registered workspace's VM, sessions and proxy; not agent-* of other tools" \
+  "agent-app	app|shadow-proxy-app	app|agent-bash-app	app" "${(j:|:)${(f)out}}"
+assert_equal "a part two images share (one snapshot) is counted once in the total" "105" \
+  "$(us 'print -l "d1 100" "d1 100" "d2 5" | _usage_sum')"
+head -c 2000000 /dev/urandom > "${UC}/apple/volumes/home-app/volume.img"
+dd if=/dev/zero of="${UC}/apple/volumes/sparse/volume.img" bs=1 count=0 seek=1073741824 2>/dev/null
+b="$(us '_eng_volume_bytes home-app')"
+assert_equal "macOS: a volume's size is what its folder takes on disk (2 MB written)" "yes" \
+  "$( [[ "$b" == <-> ]] && (( b >= 2000000 && b < 3000000 )) && print yes || print "no ($b)")"
+b="$(us '_eng_volume_bytes sparse')"
+assert_equal "macOS: a volume's capacity is not its size (sparse 1 GiB disk image, nothing written)" "yes" \
+  "$( [[ "$b" == <-> ]] && (( b < 1000000 )) && print yes || print "no ($b)")"
+assert_equal "macOS: a volume not found in the data folder has no size (unknown, not 0)" "" "$(us '_eng_volume_bytes home-gone')"
+dfv=$'Images space usage:\n\nREPOSITORY   TAG   IMAGE ID   CREATED   SIZE\nhome-app   x   abc   2 days ago   9GB\n\nLocal Volumes space usage:\n\nVOLUME NAME   LINKS   SIZE\nhome-app      1       42.1MB\nmise-store    0       852MB\n\nBuild cache usage: 0B\n'
+assert_equal "docker/podman: a volume's size is read from the volumes section of system df -v" "42100000 852000000 []" \
+  "$(DFV="$dfv" AGENT_SHADOW_ENGINE=docker us '_eng() { print -r -- "$DFV"; }
+     print -r -- "$(_eng_volume_bytes home-app) $(_eng_volume_bytes mise-store) [$(_eng_volume_bytes home-gone)]"')"
+assert_equal "docker/podman: the engine's totals come from system df" "images 1200000000|containers 10000000|volumes 900000000" \
+  "$(AGENT_SHADOW_ENGINE=podman us '_eng() { printf "Images|1.2GB\nContainers|10MB\nLocal Volumes|900MB\nBuild Cache|0B\n"; }
+     _eng_df_totals | paste -sd"|" -')"
+out="$(XDG_CONFIG_HOME="${UC}/config" AGENT_SHADOW_CONTAINER_DATA="${UC}/apple" "$BIN" usage 2>&1)" && rc=0 || rc=$?
+assert_equal "agent-shadow usage runs with nothing in the engine" "0" "$rc"
+assert_contains "…and prints agent-shadow's total" "agent-shadow uses 0 B" "$out"
 fi
 
 if section mise "mise in a session (the image's profile.sh, sourced by bash on the host)"; then
