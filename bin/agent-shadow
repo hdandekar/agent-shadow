@@ -35,6 +35,7 @@ source "${_LIB_DIR}/cmd_doctor.zsh"
 source "${_LIB_DIR}/cmd_uninstall.zsh"
 source "${_LIB_DIR}/cmd_traffic.zsh"
 source "${_LIB_DIR}/cmd_git.zsh"
+source "${_LIB_DIR}/cmd_usage.zsh"
 
 # ---------------------------------------------------------------------------
 # Help: `help` is the short version (what to type, everyday use last, as Homebrew does);
@@ -63,6 +64,7 @@ In a project folder:
 
 Housekeeping:
   list                         Projects and what runs in each
+  usage                        Disk space of the images, volumes and containers
   unregister <dir>             Forget a project
   doctor                       Check the setup
   uninstall [--purge]          Remove containers, volumes and config
@@ -129,6 +131,11 @@ COMMANDS
   git         <git args…>
                 Host git with the repo's hooks, fsmonitor, editor, pager, credential helpers and
                 gpg program pinned to your own config. Not a safe way to work in an untrusted repo.
+  usage       Disk space taken by agent-shadow's images, its toolchain and home volumes, and its
+                containers (only its own, found by the registry), then the engine's total for
+                everything. Apple container reports no size per item, so on macOS they are measured
+                in its data folder; one not found there shows as ?. A VM's size includes its copy
+                of the image; on Docker/Podman a container's is what it wrote on top of its image.
   doctor      Check the host, container engine, images and volumes.
   uninstall   [--purge] [--yes]
                 Remove the projects' containers and volumes and the config, one step at a time, asking
@@ -216,6 +223,7 @@ main() {
     wash)              cmd_wash       "$@" ;;
     tools)             cmd_tools      "$@" ;;
     list)              cmd_list        "$@" ;;
+    usage)             cmd_usage       "$@" ;;
     traffic)           cmd_traffic     "$@" ;;
     doctor)            cmd_doctor      "$@" ;;
     git)               cmd_git         "$@" ;;
