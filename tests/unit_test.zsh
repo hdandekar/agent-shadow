@@ -103,9 +103,9 @@ assert_equal "tests use the inert docker stub, not the real CLI" "${SAFE_BIN}/do
 if section install "Version and installer"; then
 # ---------------------------------------------------------------------------
 # A release needs the code and the Homebrew formula to agree.
-v_url="$(sed -n 's|.*archive/refs/tags/v\([0-9.]*\)\.tar\.gz.*|\1|p' "${REPO_ROOT}/Formula/agent-shadow.rb")"
+v_url="$(sed -n 's|.*releases/download/v\([0-9.]*\)/agent-shadow-\([0-9.]*\)\.tar\.gz.*|\1 \2|p' "${REPO_ROOT}/Formula/agent-shadow.rb")"
 v_ftest="$(sed -n 's/.*"agent-shadow \([0-9.]*\)".*/\1/p' "${REPO_ROOT}/Formula/agent-shadow.rb")"
-assert_equal "version agrees: helpers.zsh, Formula url, Formula test" "${v_code} ${v_code} ${v_code}" "${v_code} ${v_url} ${v_ftest}"
+assert_equal "version agrees: helpers.zsh, Formula url (tag, file), Formula test" "${v_code} ${v_code} ${v_code} ${v_code}" "${v_code} ${v_url} ${v_ftest}"
 
 STUB="${T}/stub-bin"; mkdir -p "$STUB"
 printf '#!/bin/sh\n[ "$1" = -s ] && { echo Darwin; exit 0; }\nexec /usr/bin/uname "$@"\n' > "${STUB}/uname"
