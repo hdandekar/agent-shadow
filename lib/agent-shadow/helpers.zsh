@@ -81,7 +81,9 @@ typeset -gA MISE_VOLUME=(
 # Defaults
 # ---------------------------------------------------------------------------
 : ${DEFAULT_DISTRO:=ubuntu24}
-: ${DEFAULT_CPUS:=4}
+# 4 CPUs, or all of them on a smaller machine: engines refuse more CPUs than the host has.
+_host_cpus() { nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || print 4; }
+: ${DEFAULT_CPUS:=$(( $(_host_cpus) < 4 ? $(_host_cpus) : 4 ))}
 : ${DEFAULT_MEMORY:=4g}
 
 

@@ -337,7 +337,7 @@ rest. Run `brew uninstall` only after that.
 Options for `run` and `start` (before the program name):
 `-p, --publish HOST:CONTAINER` (always bound to `127.0.0.1`, repeatable) ·
 `--env KEY[=VALUE]` (repeatable) · `--env-file FILE` · `-i, --isolated` · `--network NAME` ·
-`-d, --distro NAME` · `--cpus N` (default 4) · `-m, --memory SIZE` (default `4g`).
+`-d, --distro NAME` · `--cpus N` (default 4, or all CPUs on a smaller machine) · `-m, --memory SIZE` (default `4g`).
 
 ---
 
