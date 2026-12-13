@@ -70,6 +70,8 @@ _tools_run_in_store() {
   local -a tty_arg=()
   [[ -t 0 ]] && tty_arg=(--tty)
   _eng_session_args
+  # CARGO_HOME: rustup and its commands (cargo, rustc, …) go into the store, not this throwaway
+  # home; sessions link them into their own CARGO_HOME (entrypoint.sh).
   local -a run_args=(
     --rm
     --interactive
@@ -78,7 +80,7 @@ _tools_run_in_store() {
     --env "MISE_DATA_DIR=/opt/mise"
     --env "MISE_GLOBAL_CONFIG_FILE=/opt/mise/config.toml"
     --env "RUSTUP_HOME=/opt/mise/rustup"
-    --env "CARGO_HOME=/home/agent/.cargo"
+    --env "CARGO_HOME=/opt/mise/cargo"
     --env "MISE_CACHE_DIR=/tmp/mise/cache"
     --env "MISE_TMP_DIR=/tmp/mise/tmp"
     --env "BASH_ENV=/etc/profile.d/mise.sh"
@@ -139,6 +141,9 @@ cmd_tools() {
   # 1. Ensure mise is in /opt/mise/bin if only in /home/agent/.local/bin
   # 2. Ensure MISE_GLOBAL_CONFIG_FILE is persisted in /opt/mise/config.toml
   local bootstrap="export PATH=\"/opt/mise/shims:/opt/mise/bin:/usr/local/bin:/home/agent/.local/bin:\$PATH\"; export MISE_GLOBAL_CONFIG_FILE=/opt/mise/config.toml; if [ ! -x /usr/local/bin/mise ] && [ -x /home/agent/.local/bin/mise ]; then mkdir -p /opt/mise/bin && cp -f /home/agent/.local/bin/mise /opt/mise/bin/mise 2>/dev/null || true; fi; if [ -f /home/agent/.config/mise/config.toml ] && [ ! -f /opt/mise/config.toml ]; then cp -f /home/agent/.config/mise/config.toml /opt/mise/config.toml 2>/dev/null || true; fi"
+  # Stores from before CARGO_HOME=/opt/mise/cargo: Rust was linked to this container's throwaway
+  # home, so sessions couldn't find cargo. Drop that entry and install Rust into the store again.
+  bootstrap+="; rust_moved=; for v in /opt/mise/installs/rust/*; do if [ -L \"\$v\" ] && [ \"\$(readlink \"\$v\")\" = /home/agent/.cargo/bin ]; then rm -f \"\$v\"; rust_moved=1; fi; done; if [ -n \"\$rust_moved\" ]; then echo 'Moving Rust into the shared toolchains (once)…'; mise install rust; fi"
   local -a quoted_args=()
   for arg in "${mise_args[@]}"; do
     quoted_args+=("${(q)arg}")

@@ -252,6 +252,9 @@ used from there, otherwise mise installs it for this project only, into its `/ho
 Mac). Only changes for every project (`mise use -g`, `mise upgrade`) are refused in a session, with the
 `agent-shadow tools` command to run instead. Images built before this need `agent-shadow init` once.
 
+**Setting up Python, Node, Ruby, Java, .NET, Rust or Go** (default and per-project versions, uv and
+virtual environments, global packages, gems): see [Language versions](docs/LANGUAGES.md).
+
 
 ### Customizing the image
 
@@ -337,7 +340,7 @@ rest. Run `brew uninstall` only after that.
 Options for `run` and `start` (before the program name):
 `-p, --publish HOST:CONTAINER` (always bound to `127.0.0.1`, repeatable) ·
 `--env KEY[=VALUE]` (repeatable) · `--env-file FILE` · `-i, --isolated` · `--network NAME` ·
-`-d, --distro NAME` · `--cpus N` (default 4) · `-m, --memory SIZE` (default `4g`).
+`-d, --distro NAME` · `--cpus N` (default 4, or all CPUs on a smaller machine) · `-m, --memory SIZE` (default `4g`).
 
 ---
 
