@@ -36,6 +36,27 @@ if [ -d /tmp/mise ] && [ "$(stat -c '%u:%g' /tmp/mise 2>/dev/null || echo 0:0)" 
   chown -R "${agent_uid}:${agent_gid}" /tmp/mise 2>/dev/null || true
 fi
 
+# Rust from the shared toolchains: rustup and its commands (cargo, rustc, …) are in
+# /opt/mise/cargo/bin, but mise runs them from $CARGO_HOME/bin, which is in this project's
+# /home/agent. Link the ones the project doesn't have itself, and drop links to removed ones.
+cargo_bin=/home/agent/.cargo/bin
+if [ -d /opt/mise/cargo/bin ]; then
+  mkdir -p "$cargo_bin"
+  for tool in /opt/mise/cargo/bin/*; do
+    [ -e "$tool" ] || continue
+    link="$cargo_bin/${tool##*/}"
+    [ -e "$link" ] || [ -L "$link" ] || ln -s "$tool" "$link"
+  done
+fi
+if [ -d "$cargo_bin" ]; then
+  for link in "$cargo_bin"/*; do
+    case "$(readlink "$link" 2>/dev/null)" in
+      /opt/mise/cargo/bin/*) [ -e "$link" ] || rm -f "$link" ;;
+    esac
+  done
+  chown -h "${agent_uid}:${agent_gid}" /home/agent/.cargo "$cargo_bin" "$cargo_bin"/* 2>/dev/null || true
+fi
+
 if [ "${AGENT_SHADOW_NO_TRAFFIC:-}" != "1" ]; then
   touch /home/agent/.traffic.log 2>/dev/null || true
   chown 0:0 /home/agent/.traffic.log 2>/dev/null || true
