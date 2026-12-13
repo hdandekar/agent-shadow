@@ -1,7 +1,7 @@
 class AgentShadow < Formula
   desc "Run coding agents in per-project Apple Container workspaces"
   homepage "https://github.com/hdandekar/agent-shadow"
-  url "https://github.com/hdandekar/agent-shadow/archive/refs/tags/v0.2.1.tar.gz"
+  url "https://github.com/hdandekar/agent-shadow/releases/download/v0.2.1/agent-shadow-0.2.1.tar.gz"
   sha256 "accb7f7def12538565555580e561f53192299b0c36d2d6e4d2efc9d9e1c4e053"
   license "MIT"
 

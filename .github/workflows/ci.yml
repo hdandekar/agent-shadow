@@ -3,11 +3,22 @@ name: CI
 # GitHub's macOS runners are VMs and cannot start Apple containers, so macOS CI runs only the
 # host-only checks (real Apple container behaviour is tested on a Mac with `make e2e`).
 # Ubuntu runners run both host-only checks and real `make e2e-linux` against Docker & Podman.
+# Runs once per pull request: what is merged was tested there, so pushes to main don't run it
+# again (the release workflow runs lint and host-only tests itself). Pull requests that change
+# only documentation are skipped, and a new push to a pull request cancels its previous run.
+# Actions → CI → Run workflow runs it by hand on any branch.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   host-tests:

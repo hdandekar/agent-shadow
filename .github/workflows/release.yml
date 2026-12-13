@@ -1,9 +1,10 @@
 name: Release
 
 # Actions → Release → Run workflow. Bumps the version (helpers.zsh, Formula url and test),
-# commits and tags it, pushes, then sets the Formula sha256 to GitHub's archive of that tag
-# in a second commit. The checksum can't be in the tagged commit itself: the archive contains
-# the Formula, so its hash depends on the file that would hold it.
+# commits and tags it, pushes, publishes a GitHub release with the tag's tarball attached, then
+# sets the Formula sha256 to that tarball in a second commit. The checksum can't be in the tagged
+# commit itself: the tarball contains the Formula, so its hash depends on the file that would hold it.
+# Homebrew downloads the attached tarball, so each release's download count shows installs.
 on:
   workflow_dispatch:
     inputs:
@@ -58,7 +59,7 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           perl -pi -e 's/^readonly AGENT_SHADOW_VERSION=".*"$/readonly AGENT_SHADOW_VERSION="$ENV{VERSION}"/' lib/agent-shadow/helpers.zsh
-          perl -pi -e 's|archive/refs/tags/v[0-9.]+\.tar\.gz|archive/refs/tags/v$ENV{VERSION}.tar.gz|; s/"agent-shadow [0-9.]+"/"agent-shadow $ENV{VERSION}"/' Formula/agent-shadow.rb
+          perl -pi -e 's|^  url ".*"$|  url "https://github.com/$ENV{GITHUB_REPOSITORY}/releases/download/v$ENV{VERSION}/agent-shadow-$ENV{VERSION}.tar.gz"|; s/"agent-shadow [0-9.]+"/"agent-shadow $ENV{VERSION}"/' Formula/agent-shadow.rb
           git diff --stat
           # the unit suite checks helpers.zsh, the Formula url and the Formula test agree
           make test
@@ -71,16 +72,27 @@ jobs:
           git tag "v${VERSION}"
           git push --atomic origin HEAD:main "v${VERSION}"
 
-      - name: Set the Formula checksum to the tag archive
+      - name: Publish the release with the tarball attached
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tarball="agent-shadow-${VERSION}.tar.gz"
+          git archive --format=tar.gz --prefix="agent-shadow-${VERSION}/" -o "$tarball" "v${VERSION}"
+          # the tarball must be the tagged commit's (its Formula names this version)
+          tar -xzOf "$tarball" "agent-shadow-${VERSION}/Formula/agent-shadow.rb" | grep "releases/download/v${VERSION}/${tarball}" >/dev/null
+          gh release create "v${VERSION}" "$tarball" --verify-tag --title "agent-shadow ${VERSION}" --generate-notes
+
+      - name: Set the Formula checksum to the attached tarball
         env:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
-          url="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/v${VERSION}.tar.gz"
-          curl -fsSL --retry 5 --retry-delay 3 "$url" -o release.tar.gz
-          sha="$(shasum -a 256 release.tar.gz | cut -d' ' -f1)"
-          # the archive must be the tagged commit's (its Formula names this version)
-          tar -xzOf release.tar.gz "agent-shadow-${VERSION}/Formula/agent-shadow.rb" | grep "tags/v${VERSION}.tar.gz" >/dev/null
-          rm release.tar.gz
+          tarball="agent-shadow-${VERSION}.tar.gz"
+          sha="$(shasum -a 256 "$tarball" | cut -d' ' -f1)"
+          # what Homebrew will download must be exactly the file checked here
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${tarball}"
+          [ "$(curl -fsSL --retry 5 --retry-delay 3 "$url" | shasum -a 256 | cut -d' ' -f1)" = "$sha" ]
+          rm "$tarball"
           perl -pi -e "s/^  sha256 \"[0-9a-f]{64}\"\$/  sha256 \"${sha}\"/" Formula/agent-shadow.rb
           grep "sha256 \"${sha}\"" Formula/agent-shadow.rb >/dev/null
           git commit -am "chore(formula): set the v${VERSION} archive checksum"
