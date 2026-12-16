@@ -135,6 +135,7 @@ _image_ensure() {
     _eng build --tag "$tag" --file "${ctx}/Containerfile" "${reply[@]}" "$ctx" || rc=$?
   fi
   (( rc == 0 )) || _die "Building '${tag}' failed (see the output above). Build files: ${ctx}"
+  typeset -g IMAGE_BUILT=1
   mkdir -p "$IMAGE_STATE_DIR"
   _image_template_hash "$name" > "$(_image_stamp_file "$tag")"
   _ok "Image '${tag}' built."

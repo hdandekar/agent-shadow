@@ -148,31 +148,118 @@ cmd_doctor() {
 }
 
 # ---------------------------------------------------------------------------
-# cmd_list — tabular list of registered workspaces and what is running in each
+# cmd_list — tabular list of registered workspaces and runtime status
 # ---------------------------------------------------------------------------
 cmd_list() {
   _heading "Registered workspaces"
   _registry_init
 
-  # One `container ls` for all rows: running containers grouped by workspace
-  local -A running
-  local c
-  for c in ${(f)"$(_container_names)"}; do
-    _container_owner "$c" || continue
-    running[$REPLY_SLUG]+="${running[$REPLY_SLUG]:+, }${REPLY_ROLE}"
-  done
+  local -A c_state c_ips c_res c_net c_ports has_proxy extra_roles
+  local name state ips res net ports
+  while IFS='|' read -r name state ips res net ports _; do
+    [[ -n "$name" ]] || continue
+    _container_owner "$name" || continue
+    case "$REPLY_ROLE" in
+      background)
+        c_state[$REPLY_SLUG]="$state"
+        c_ips[$REPLY_SLUG]="$ips"
+        c_res[$REPLY_SLUG]="$res"
+        c_net[$REPLY_SLUG]="$net"
+        c_ports[$REPLY_SLUG]="$ports"
+        ;;
+      proxy)
+        has_proxy[$REPLY_SLUG]=1
+        ;;
+      *)
+        extra_roles[$REPLY_SLUG]+="${extra_roles[$REPLY_SLUG]:+, }${REPLY_ROLE}"
+        ;;
+    esac
+  done < <(_container_list_info)
 
-  local found=0 slug abspath reg_distro reg_net
-  printf "%-20s %-10s %-18s %-24s %s\n" "SLUG" "DISTRO" "NETWORK" "RUNNING" "PATH" >&2
-  printf "%-20s %-10s %-18s %-24s %s\n" "────────────────────" "──────────" "──────────────────" "────────────────────────" "────" >&2
+  local -a r_slug=() r_distro=() r_net=() r_state=() r_ip=() r_res=() r_ports=() r_path=()
+  local slug abspath reg_distro reg_net disp_path st net_v ip_v res_v ports_v
+  local any_ports=0
+  local w_slug=4 w_distro=6 w_net=7 w_state=5 w_ip=2 w_res=3 w_ports=5
 
   while IFS='|' read -r slug abspath reg_distro reg_net; do
     [[ -z "$slug" || "$slug" == \#* ]] && continue
-    found=1
-    printf "%-20s %-10s %-18s %-24s %s\n" "$slug" "$reg_distro" "${reg_net:-shadow-net}" "${running[$slug]:--}" "$abspath" >&2
+    disp_path="$abspath"
+    if [[ -n "${HOME:-}" && "$disp_path" == "$HOME" ]]; then
+      disp_path="~"
+    elif [[ -n "${HOME:-}" && "$disp_path" == "$HOME/"* ]]; then
+      disp_path="~/${disp_path#$HOME/}"
+    fi
+
+    if [[ -n "${c_net[$slug]:-}" ]]; then
+      net_v="${c_net[$slug]}"
+    elif (( ${has_proxy[$slug]:-0} )); then
+      net_v="shadow-${slug}-net"
+    else
+      net_v="${reg_net:-shadow-net}"
+    fi
+
+    if [[ -n "${c_state[$slug]:-}" ]]; then
+      st="${c_state[$slug]}"
+      (( ${has_proxy[$slug]:-0} )) && st+=" (+proxy)"
+      [[ -n "${extra_roles[$slug]:-}" ]] && st+=" (${extra_roles[$slug]})"
+    elif (( ${has_proxy[$slug]:-0} )); then
+      st="proxy only"
+    elif [[ -n "${extra_roles[$slug]:-}" ]]; then
+      st="${extra_roles[$slug]}"
+    else
+      st="-"
+    fi
+
+    ip_v="${c_ips[$slug]:--}"
+    res_v="${c_res[$slug]:--}"
+    ports_v="${c_ports[$slug]:--}"
+    [[ -n "${c_ports[$slug]:-}" ]] && any_ports=1
+
+    r_slug+=("$slug"); r_distro+=("$reg_distro"); r_net+=("$net_v")
+    r_state+=("$st"); r_ip+=("$ip_v"); r_res+=("$res_v"); r_ports+=("$ports_v"); r_path+=("$disp_path")
+
+    (( ${#slug} > w_slug )) && w_slug=${#slug}
+    (( ${#reg_distro} > w_distro )) && w_distro=${#reg_distro}
+    (( ${#net_v} > w_net )) && w_net=${#net_v}
+    (( ${#st} > w_state )) && w_state=${#st}
+    (( ${#ip_v} > w_ip )) && w_ip=${#ip_v}
+    (( ${#res_v} > w_res )) && w_res=${#res_v}
+    (( ${#ports_v} > w_ports )) && w_ports=${#ports_v}
   done < "$REGISTRY"
 
-  (( found )) || _warn "No workspaces registered. Run: agent-shadow register <dir>"
+  if (( ${#r_slug} == 0 )); then
+    _warn "No workspaces registered. Run: agent-shadow register <dir>"
+    return 0
+  fi
+
+  local -a widths=("$w_slug" "$w_distro" "$w_net" "$w_state" "$w_ip" "$w_res")
+  local -a hdr=("SLUG" "DISTRO" "NETWORK" "STATE" "IP" "RES")
+  local -a sep=()
+  (( any_ports )) && { widths+=("$w_ports"); hdr+=("PORTS"); }
+  local w
+  for w in "${widths[@]}"; do sep+=("${(l:$w::─:):-}"); done
+
+  _list_emit() {
+    local j line="" _cell=""
+    for (( j = 1; j <= ${#widths}; j++ )); do
+      printf -v _cell "%-*s" "${widths[$j]}" "$1"
+      line+="${_cell}  "
+      shift
+    done
+    print -u2 -r -- "${line}${1}"
+  }
+
+  _list_emit "${hdr[@]}" "PATH"
+  _list_emit "${sep[@]}" "────"
+  local i
+  for (( i = 1; i <= ${#r_slug}; i++ )); do
+    if (( any_ports )); then
+      _list_emit "${r_slug[$i]}" "${r_distro[$i]}" "${r_net[$i]}" "${r_state[$i]}" "${r_ip[$i]}" "${r_res[$i]}" "${r_ports[$i]}" "${r_path[$i]}"
+    else
+      _list_emit "${r_slug[$i]}" "${r_distro[$i]}" "${r_net[$i]}" "${r_state[$i]}" "${r_ip[$i]}" "${r_res[$i]}" "${r_path[$i]}"
+    fi
+  done
+  unfunction _list_emit
 }
 
 # True if any registered workspace uses the given distro.

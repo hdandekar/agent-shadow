@@ -135,6 +135,182 @@ _container_ips() {
   fi
 }
 
+# _format_uptime <seconds> : compact duration ("12s", "5m", "2h 15m", "1d 11h")
+_format_uptime() {
+  local s="$1"
+  [[ "$s" == <-> ]] || return 0
+  if (( s < 60 )); then
+    print -r -- "${s}s"
+  elif (( s < 3600 )); then
+    print -r -- "$(( s / 60 ))m"
+  elif (( s < 86400 )); then
+    local h=$(( s / 3600 )) m=$(( (s % 3600) / 60 ))
+    (( m > 0 )) && print -r -- "${h}h ${m}m" || print -r -- "${h}h"
+  else
+    local d=$(( s / 86400 )) h=$(( (s % 86400) / 3600 ))
+    (( h > 0 )) && print -r -- "${d}d ${h}h" || print -r -- "${d}d"
+  fi
+}
+
+# _iso_uptime <utc-iso-timestamp> : "up <duration>" from an ISO-8601 UTC timestamp, empty if unparseable
+_iso_uptime() {
+  local raw="$1" clean ts diff
+  [[ "$raw" == *Z ]] || return 0
+  clean="${raw%Z}"
+  clean="${clean%%.*}"
+  zmodload zsh/datetime 2>/dev/null || return 0
+  ts="$(TZ=UTC0 strftime -r "%Y-%m-%dT%H:%M:%S" "$clean" 2>/dev/null || true)"
+  [[ "$ts" == <-> ]] || return 0
+  diff=$(( EPOCHSECONDS - ts ))
+  (( diff >= 0 )) || return 0
+  print -r -- "up $(_format_uptime "$diff")"
+}
+
+# _format_res <cpus> <mem> : compact resource string ("4c / 4G"), empty if neither is set
+_format_res() {
+  local cpus="$1" mem="$2" c="" m=""
+  if [[ -n "$cpus" && "$cpus" != "0" ]]; then
+    c="$(awk -v v="$cpus" 'BEGIN { if (v + 0 > 0) printf "%g", v + 0 }')"
+    [[ -n "$c" ]] && c="${c}c"
+  fi
+  if [[ "$mem" == <-> ]]; then
+    if (( mem >= 1073741824 )); then
+      m="$(awk -v b="$mem" 'BEGIN { g = b / 1073741824; if (b % 1073741824 == 0) printf "%dG", g; else printf "%.1fG", g }')"
+    elif (( mem >= 1048576 )); then
+      m="$(( mem / 1048576 ))M"
+    elif (( mem > 0 )); then
+      m="${mem}B"
+    fi
+  elif [[ -n "$mem" ]]; then
+    m="$(print -r -- "$mem" | awk '{
+      s = $0; gsub(/[[:space:]]/, "", s)
+      if (!match(s, /^[0-9]+(\.[0-9]+)?/)) exit
+      n = substr(s, 1, RLENGTH) + 0; u = toupper(substr(s, RLENGTH + 1))
+      if (n <= 0) exit
+      if (u == "MB" || u == "MIB") {
+        if (n >= 1024) { if (n % 1024 == 0) printf "%dG", n / 1024; else printf "%.1fG", n / 1024 }
+        else printf "%gM", n
+      } else if (u == "GB" || u == "GIB") {
+        printf "%gG", n
+      } else if (u == "KB" || u == "KIB") {
+        printf "%gK", n
+      } else if (u == "TB" || u == "TIB") {
+        printf "%gT", n
+      }
+    }')"
+  fi
+  if [[ -n "$c" && -n "$m" ]]; then
+    print -r -- "${c} / ${m}"
+  elif [[ -n "${c}${m}" ]]; then
+    print -r -- "${c:-$m}"
+  fi
+}
+
+# _format_docker_status <status> : compact uptime from Docker/Podman Status ("Up 2 hours" -> "up 2h")
+_format_docker_status() {
+  local s="$1"
+  s="${s%% \(*}"
+  if [[ "$s" == Up\ * ]]; then
+    s="${s#Up }"
+    s="${s/Less than a second/<1s}"
+    s="${s/About a minute/~1m}"
+    s="${s/About an hour/~1h}"
+    s="${s/a minute/1m}"
+    s="${s/an hour/1h}"
+    s="$(print -r -- "$s" | sed -E 's/ seconds?/s/g; s/ minutes?/m/g; s/ hours?/h/g; s/ days?/d/g; s/ weeks?/w/g; s/ months?/mo/g')"
+    print -r -- "up ${s}"
+  else
+    print -r -- "${s:l}"
+  fi
+}
+
+# _format_ports <ports> : compact published ports ("127.0.0.1:3000->3000/tcp" -> "127.0.0.1:3000->3000")
+_format_ports() {
+  local p="$1"
+  [[ -n "$p" ]] || return 0
+  print -r -- "$p" | sed -E 's|/tcp||g; s/[[:space:]]*,[[:space:]]*/, /g'
+}
+
+# _apple_ls_parse : parse `container ls` table lines on stdin into |-delimited info rows
+_apple_ls_parse() {
+  local name state ips cpus mem started up res
+  awk '
+    NR == 1 && $1 ~ /^[A-Z]+$/ { next }
+    NF {
+      name = $1; state = ""; ips = ""; cpus = ""; mem = ""; started = ""
+      for (i = 2; i <= NF; i++) {
+        if ($i ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}/) {
+          started = $i
+          continue
+        }
+        if ($i ~ /^[0-9]+(\.[0-9]+)?$/ && (i + 1) <= NF && toupper($(i + 1)) ~ /^(B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)$/) {
+          mem = $i " " $(i + 1)
+          if (i > 2 && $(i - 1) ~ /^[0-9]+(\.[0-9]+)?$/) cpus = $(i - 1)
+          i++
+          continue
+        }
+        if (toupper($i) ~ /^[0-9]+(\.[0-9]+)?(B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)$/) {
+          mem = $i
+          if (i > 2 && $(i - 1) ~ /^[0-9]+(\.[0-9]+)?$/) cpus = $(i - 1)
+          continue
+        }
+        if (state == "" && $i ~ /^(running|stopped|exited|starting|stopping|created)$/) {
+          state = $i
+          continue
+        }
+        n = split($i, part, ",")
+        for (j = 1; j <= n; j++) {
+          a = part[j]
+          if (a == "") continue
+          v4 = (a ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/)
+          v6 = 0
+          if (a ~ /^[0-9a-fA-F:]+(\/[0-9]+)?$/) { t = a; c = gsub(/:/, ":", t); v6 = (a ~ /::/ || c == 7) }
+          if (!v4 && !v6) continue
+          sub(/\/[0-9]+$/, "", a)
+          ips = ips (ips == "" ? "" : ",") a
+        }
+      }
+      printf "%s|%s|%s|%s|%s|%s|_\n", name, state, ips, cpus, mem, started
+    }' | while IFS='|' read -r name state ips cpus mem started _; do
+    up="$(_iso_uptime "$started")"
+    [[ -n "$up" ]] && state="$up" || state="${state:-running}"
+    res="$(_format_res "$cpus" "$mem")"
+    printf '%s|%s|%s|%s|||_\n' "$name" "$state" "$ips" "$res"
+  done
+}
+
+# _container_list_info : one |-delimited line per running container:
+#   <name>|<state>|<ips>|<res>|<network>|<ports>|_
+# Apple `container` uses one `container ls` table parse; Docker/Podman use `ps` plus `inspect`
+# only for owned workspace containers.
+_container_list_info() {
+  if [[ "$AGENT_ENGINE" == container ]]; then
+    command container ls 2>/dev/null | _apple_ls_parse || true
+    return 0
+  fi
+
+  local name cstatus nets ports state ips nano mem res
+  _eng ps --format '{{.Names}}|{{.Status}}|{{.Networks}}|{{.Ports}}|_' 2>/dev/null | \
+    while IFS='|' read -r name cstatus nets ports _; do
+      [[ -n "$name" ]] || continue
+      state="$(_format_docker_status "$cstatus")"
+      [[ -n "$state" ]] || state="running"
+      ports="$(_format_ports "$ports")"
+      ips="" res=""
+      if _container_owner "$name" 2>/dev/null; then
+        ips="$(_container_ips "$name")"
+        IFS='|' read -r nano mem <<< "$(_eng inspect --format '{{.HostConfig.NanoCpus}}|{{.HostConfig.Memory}}' "$name" 2>/dev/null || true)"
+        if [[ "$nano" == <-> ]] && (( nano > 0 )); then
+          nano="$(awk -v n="$nano" 'BEGIN { printf "%g", n / 1e9 }')"
+        else
+          nano=""
+        fi
+        res="$(_format_res "$nano" "$mem")"
+      fi
+      printf '%s|%s|%s|%s|%s|%s|_\n' "$name" "$state" "$ips" "$res" "$nets" "$ports"
+    done || true
+}
+
 _volume_names() {
   if [[ "$AGENT_ENGINE" == container ]]; then
     command container volume ls 2>/dev/null | awk 'NR == 1 && $1 ~ /^[A-Z]+$/ { next } NF { print $1 }'

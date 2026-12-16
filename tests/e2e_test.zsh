@@ -355,7 +355,9 @@ sec_lifecycle() {
   as start -p "0.0.0.0:${port}:${port}"; need "start -p 0.0.0.0:${port}:${port}"
   check "background container is running" 'running "agent-${S1}"'
   as list
-  check "list shows the background container as running for that workspace" '[[ "$(print -r -- "$OUT" | grep -E "^${S1} ")" == *" background "* ]]'
+  check "list shows the running workspace with uptime, IP and resources" '
+    local row; row="$(print -r -- "$OUT" | grep -E "^${S1} ")"
+    [[ "$row" == *"up "* && "$row" == *"4G"* && "$row" =~ [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ ]]'
 
   LAST="print commands | agent-shadow connect"
   RC=0; OUT="$(print -l 'id -un' 'node --version' 'exit' | (cd "$W1" && "$BIN" connect 2>&1))" || RC=$?

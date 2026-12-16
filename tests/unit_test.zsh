@@ -22,7 +22,7 @@ LIB="${REPO_ROOT}/lib/agent-shadow"
 
 # Section keys, in the order they run. A section reads only what the setup below defines,
 # never what an earlier section left behind, so any of them can run alone.
-SECTIONS=(install help registry rm integrity git egress traffic image engine usage mise env vm)
+SECTIONS=(install help registry rm integrity git egress traffic image engine list usage mise env vm)
 ONLY=""
 while (( $# )); do
   case "$1" in
@@ -383,6 +383,7 @@ fi
 if section image "Image template (what init builds, and when an image counts as outdated)"; then
 # ---------------------------------------------------------------------------
 im() { zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; source "$1/image.zsh"; eval "$2"' x "$LIB" "$1" 2>&1; }
+mkdir -p "${XDG_CONFIG_HOME}/agent-shadow"
 CTX="${T}/ctx"
 im "_image_context ubuntu24 '${CTX}'" >/dev/null
 assert_contains "base image installs libatomic1 for Node.js 26" "libatomic1" "$(grep 'apt-get install' "${CTX}/Containerfile")"
@@ -451,6 +452,42 @@ out="$(im '
   _image_ensure proxy agent-proxy:latest 1
 ')"
 assert_contains "init resets Apple container builder and retries on read-only builder error" "build-retried" "$out"
+
+# init stops the Apple container builder VM when it built an image, and leaves it alone otherwise
+: > "${T}/init-stop.log"
+out="$(XDG_CONFIG_HOME="${T}/init-stop/config" XDG_STATE_HOME="${T}/init-stop/state" zsh -c '
+  set -euo pipefail
+  source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
+  _ensure_container_system() { true; }
+  _image_exists() { return 1; }
+  _eng() { print -r -- "$*" >> "'"${T}/init-stop.log"'"; }
+  cmd_init
+' x "$LIB" 2>&1)"
+assert_contains "init stops Apple builder VM after building images" "builder stop" "$(<"${T}/init-stop.log")"
+assert_contains "…and tells the user" "Builder VM stopped" "$out"
+
+: > "${T}/init-skip.log"
+out="$(XDG_CONFIG_HOME="${T}/init-skip/config" XDG_STATE_HOME="${T}/init-skip/state" zsh -c '
+  set -euo pipefail
+  source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
+  _ensure_container_system() { true; }
+  _image_exists() { return 0; }
+  _image_is_current() { return 0; }
+  _eng() { print -r -- "$*" >> "'"${T}/init-skip.log"'"; }
+  cmd_init
+' x "$LIB" 2>&1)"
+assert_not_contains "init does not stop builder VM when images were already built" "builder stop" "$(<"${T}/init-skip.log")"
+
+: > "${T}/init-doc.log"
+out="$(AGENT_SHADOW_ENGINE=docker XDG_CONFIG_HOME="${T}/init-doc/config" XDG_STATE_HOME="${T}/init-doc/state" zsh -c '
+  set -euo pipefail
+  source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
+  _ensure_container_system() { true; }
+  _image_exists() { return 1; }
+  _eng() { print -r -- "$*" >> "'"${T}/init-doc.log"'"; }
+  cmd_init
+' x "$LIB" 2>&1)"
+assert_not_contains "init does not run builder stop on Linux engines" "builder stop" "$(<"${T}/init-doc.log")"
 fi
 
 if section engine "Container engine abstraction (Linux podman & docker)"; then
@@ -474,6 +511,81 @@ assert_contains "docker proxy connects second network via network connect" "dock
 assert_contains "docker proxy starts after connecting both networks" "docker start shadow-proxy-demo" "$out"
 assert_equal "docker _container_ips filters out 'invalid IP' and keeps real IPs" "172.19.0.2" \
   "$(AGENT_SHADOW_ENGINE=docker eng '_eng() { printf "172.19.0.2\ninvalid IP\n"; }; _container_ips demo')"
+fi
+
+if section list "Workspace listing (agent-shadow list): formatting, layout, and engine info"; then
+# ---------------------------------------------------------------------------
+LS="${T}/list"; mkdir -p "${LS}/config/agent-shadow" "${LS}/home/projects/long"
+print -l \
+  "homebrew-agent-shadow|${LS}/home/projects/long|ubuntu24|shadow-net" \
+  "nevic|${LS}/home/nevic|ubuntu24|shadow-net" \
+  "idle|/tmp/other-ws|ubuntu26|" \
+  > "${LS}/config/agent-shadow/workspaces"
+ls_run() {
+  HOME="${LS}/home" XDG_CONFIG_HOME="${LS}/config" zsh -c '
+    set -euo pipefail
+    source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_doctor.zsh"
+    eval "$2"' x "$LIB" "$1" 2>&1
+}
+assert_equal "_format_uptime formats seconds, minutes, hours, and days" "5s|2m|2h 1m|1d 11h" \
+  "$(ls_run 'print -r -- "$(_format_uptime 5)|$(_format_uptime 120)|$(_format_uptime 7260)|$(_format_uptime 126000)"')"
+assert_equal "_format_res handles Apple MB and Docker byte values" "4c / 4G|2c / 512M|4c / 4G|1.5c / 1.5G" \
+  "$(ls_run 'print -r -- "$(_format_res 4 "4096 MB")|$(_format_res 2 "512 MB")|$(_format_res 4 4294967296)|$(_format_res 1.5 "1536 MB")"')"
+assert_equal "_format_docker_status normalizes Docker/Podman Status" "up 2h|up 3d|up ~1h|up <1s" \
+  "$(ls_run 'print -r -- "$(_format_docker_status "Up 2 hours")|$(_format_docker_status "Up 3 days (healthy)")|$(_format_docker_status "Up About an hour")|$(_format_docker_status "Up Less than a second")"')"
+assert_equal "_format_ports strips /tcp cleanly" "127.0.0.1:3000->3000, 127.0.0.1:8080->8080" \
+  "$(ls_run '_format_ports "127.0.0.1:3000->3000/tcp, 127.0.0.1:8080->8080/tcp"')"
+
+out="$(ls_run '
+  _container_list_info() {
+    printf "agent-nevic|up 3h|192.168.64.37|4c / 4G|||_\n"
+    printf "shadow-proxy-nevic|up 3h|192.168.64.38|1c / 512M|||_\n"
+  }
+  cmd_list
+')"
+assert_contains "list shows uptime and proxy status for isolated workspace" "up 3h (+proxy)" "$out"
+assert_contains "list infers isolated network when proxy runs on Apple container" "shadow-nevic-net" "$out"
+assert_contains "list shows container IP and resources" "192.168.64.37" "$out"
+assert_contains "list shows resources" "4c / 4G" "$out"
+assert_contains "list shortens HOME prefix in PATH" "~/projects/long" "$out"
+assert_not_contains "list omits PORTS column when no ports are published" "PORTS" "$out"
+# Every row aligns the DISTRO column even when a slug exceeds 20 chars
+dcols="$(print -r -- "$out" | awk '/^(SLUG|homebrew-agent-shadow|nevic|idle) / { col = index($0, "DISTRO") + index($0, "ubuntu"); if (col > 0) print col }')"
+assert_equal "list aligns columns dynamically for long slugs" "1" "$(print -r -- "$dcols" | uniq | wc -l | tr -d ' ')"
+
+out="$(ls_run '
+  _container_list_info() {
+    printf "agent-nevic|up 12m|172.19.0.2|2c / 2G|shadow-net|127.0.0.1:3000->3000|_\n"
+  }
+  cmd_list
+')"
+assert_contains "list includes PORTS column when ports are published" "PORTS" "$out"
+assert_contains "…and prints the published port mapping" "127.0.0.1:3000->3000" "$out"
+
+out="$(AGENT_SHADOW_ENGINE=docker ls_run '
+  _eng() {
+    case "$1" in
+      ps) printf "agent-nevic|Up 14 minutes|shadow-net|127.0.0.1:4000->4000/tcp|_\n" ;;
+      inspect)
+        if [[ "$*" == *"NetworkSettings"* ]]; then printf "172.19.0.9\ninvalid IP\n"
+        else printf "4000000000|4294967296\n"; fi ;;
+    esac
+  }
+  _container_list_info
+')"
+assert_contains "docker _container_list_info collects state, IP, resources, network, and ports" "agent-nevic|up 14m|172.19.0.9|4c / 4G|shadow-net|127.0.0.1:4000->4000" "$out"
+
+# Parse sample `container ls` table lines (missing IP, stripped CIDR, compact resources)
+out="$(ls_run '
+  _apple_ls_parse <<EOF
+ID                 IMAGE                                  OS     ARCH   STATE    IP                CPUS  MEMORY   STARTED
+agent-nevic        docker.io/library/agent-base:ubuntu24  linux  arm64  running  192.168.64.36/24  4     4096 MB  2026-12-13T04:45:06Z
+agent-noip         docker.io/library/agent-base:ubuntu24  linux  arm64  running                    2     2048 MB
+EOF
+')"
+assert_contains "_apple_ls_parse extracts IP, resources, and uptime" "agent-nevic|up " "$out"
+assert_contains "…including stripped IPv4 and compact resources" "|192.168.64.36|4c / 4G|" "$out"
+assert_contains "…and handles a row without IP or timestamp" "agent-noip|running||2c / 2G|" "$out"
 fi
 
 if section usage "Disk usage (agent-shadow usage): what counts, and how sizes are read"; then

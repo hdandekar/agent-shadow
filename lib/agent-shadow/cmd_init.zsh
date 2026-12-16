@@ -25,7 +25,12 @@ cmd_init() {
   _eng network create "${net_args[@]}" shadow-net >/dev/null 2>&1 || true
   _ok "Shared network 'shadow-net' ready."
 
+  typeset -g IMAGE_BUILT=0
   _image_ensure proxy "$PROXY_IMAGE" "$force"   # egress proxy for --isolated workspaces
   _image_ensure "$distro" "$tag" "$force"
+  if [[ "$AGENT_ENGINE" == container ]] && (( IMAGE_BUILT )); then
+    _eng builder stop >/dev/null 2>&1 && \
+      _ok "Builder VM stopped (restarts automatically on next build)." || true
+  fi
   _info "Next: agent-shadow register <project-dir>"
 }

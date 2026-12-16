@@ -130,6 +130,9 @@ m image-no-builder-reset unit:image lib/agent-shadow/image.zsh \
   '    if (( rc != 0 )) && grep -qi '\''read-only file system'\'' "$build_log" 2>/dev/null; then' \
   '    if false; then' \
   "init fails on a wedged read-only Apple builder instead of resetting and retrying"
+m init-keeps-builder unit:image lib/agent-shadow/cmd_init.zsh \
+  '    _eng builder stop >/dev/null 2>&1 && \' '    false && \' \
+  "init leaves Apple container builder VM running after building images"
 m completion-drift unit:help completions/_agent-shadow \
   "    'uninstall:Remove workspaces, their volumes and the config (--purge: images and toolchains too)'" '' \
   "a command is missing from the zsh completion"
@@ -250,8 +253,13 @@ m owner-first-match unit:registry lib/agent-shadow/helpers.zsh \
   '    (( ${#slug} > ${#best} )) || continue' '    [[ -z "$best" ]] || continue' \
   "a session of 'wheres-shadow' is counted as one of 'shadow' (first matching name wins)"
 m list-no-running mac:lifecycle lib/agent-shadow/cmd_doctor.zsh \
-  '    running[$REPLY_SLUG]+="${running[$REPLY_SLUG]:+, }${REPLY_ROLE}"' '    true' \
+  '      background)
+        c_state[$REPLY_SLUG]="$state"' '      background)
+        true' \
   "list shows every workspace as not running"
+m list-no-ip unit:list lib/agent-shadow/cmd_doctor.zsh \
+  '        c_ips[$REPLY_SLUG]="$ips"' '        c_ips[$REPLY_SLUG]=""' \
+  "list drops container IP addresses for running workspaces"
 # Last on purpose: these change an image file, so the test image is rebuilt for each (and once more
 # by the next normal run). Only the image's awk (mawk) buffers pipes; macOS's awk can't show it.
 m traffic-awk-buffered mac:traffic lib/agent-shadow/image/traffic-monitor.sh \
