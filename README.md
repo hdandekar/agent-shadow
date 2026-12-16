@@ -252,8 +252,8 @@ used from there, otherwise mise installs it for this project only, into its `/ho
 Mac). Only changes for every project (`mise use -g`, `mise upgrade`) are refused in a session, with the
 `agent-shadow tools` command to run instead. Images built before this need `agent-shadow init` once.
 
-**Setting up Python, Node, Ruby, Java, .NET, Rust or Go** (default and per-project versions, uv and
-virtual environments, global packages, gems): see [Language versions](docs/LANGUAGES.md).
+**Setting up Python, Node, Ruby, Java, .NET, Rust, Go or headless browsers** (default and per-project versions, uv and
+virtual environments, global packages, gems, Playwright): see [Language versions](docs/LANGUAGES.md).
 
 
 ### Customizing the image

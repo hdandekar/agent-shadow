@@ -178,6 +178,50 @@ Python packages without a prebuilt wheel for Linux, and npm packages that use
 `node-gyp`. The image has no compiler. Add `build-essential` (and any library
 the error names) with an [append file](../README.md#customizing-the-image).
 
+## Headless browsers (Playwright)
+
+Sessions run as `agent` without `sudo`, so `playwright install-deps` cannot run
+inside a container. Instead, add Chromium's shared libraries in an
+[append file](../README.md#customizing-the-image) (`~/.config/agent-shadow/Dockerfile.ubuntu24.append`):
+
+```dockerfile
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
+      libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 \
+      libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
+      libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+      libfontconfig1 libfreetype6 fonts-liberation && \
+    rm -rf /var/lib/apt/lists/*
+```
+
+Rebuild the shared `ubuntu24` base image once on the host so every registered
+`ubuntu24` project gets those libraries (if a project already has a background
+container running from `agent-shadow start`, `stop` it so the next `start` or
+`run` uses the rebuilt image):
+
+```bash
+agent-shadow init --force              # host: updates agent-base:ubuntu24 for all ubuntu24 projects
+agent-shadow stop                      # only if this project has a running `start` container
+```
+
+Then install the browser binary per project inside a session (not `install-deps`):
+
+```bash
+npx playwright install chromium   # or: playwright install chromium
+```
+
+The browser downloads into `/home/agent/.cache/ms-playwright`, so it persists
+across sessions and is removed by `agent-shadow wash`.
+
+- **With `--isolated`:** Playwright's download CDN is not in the default
+  allowlist, so either approve those hosts at the prompt or run
+  `playwright install chromium` in a non-isolated session first.
+- **Crashes on large pages:** containers have a small `/dev/shm`; launch
+  Chromium with `--disable-dev-shm-usage` if needed.
+- **Other distros or missing libraries:** if Chromium names another missing
+  `.so` (for example on `ubuntu26`), add that package to the append file and
+  re-run `agent-shadow init --force`.
+
 ## Which version is in use?
 
 ```bash
