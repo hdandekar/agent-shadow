@@ -69,11 +69,11 @@ m vm-ignores-sessions unit:vm lib/agent-shadow/session.zsh \
 m vm-session-while-closing unit:vm lib/agent-shadow/session.zsh \
   'if [ -e "$d/closing" ]; then' 'if false; then' \
   "a session starts in a VM that is shutting down (and dies with it, without a word)"
-m vm-run-kept unit:vm lib/agent-shadow/session.zsh \
+m vm-run-kept unit:vmjoin lib/agent-shadow/session.zsh \
   'local -a mode=() rm=(--rm)' 'local -a mode=() rm=()' \
   "VMs started by run are left behind after their last session"
 
-m vm-joins-closing unit:vm lib/agent-shadow/session.zsh \
+m vm-joins-closing unit:vmjoin lib/agent-shadow/session.zsh \
   '[ -e "$d/closing" ] && { rmdir "$d/lock"; exit 4; }' 'true' \
   "run joins a VM that is shutting down and fails (container is not running)"
 m vm-claim-ignored unit:vm lib/agent-shadow/session.zsh \
@@ -85,16 +85,16 @@ m vm-taken-claim-closes unit:vm lib/agent-shadow/session.zsh \
 m vm-join-unlocked unit:vm lib/agent-shadow/session.zsh \
   '  mkdir "$d/lock" 2>/dev/null || continue' '  mkdir -p "$d/lock"' \
   "the VM closes while a run is joining it"
-m vm-probe-failure-is-gone unit:vm lib/agent-shadow/session.zsh \
+m vm-probe-failure-is-gone unit:vmjoin lib/agent-shadow/session.zsh \
   '        0) VM_CLAIM="$claim"; return 0 ;;' '        0) VM_CLAIM="$claim"; return 0 ;; 1) return 1 ;;' \
   "a VM that can't run a command yet is taken as gone and a second one is booted (container already exists)"
-m vm-boot-race-fails unit:vm lib/agent-shadow/session.zsh \
+m vm-boot-race-fails unit:vmjoin lib/agent-shadow/session.zsh \
   '    _vm_joinable "$name" && return 1' '    break' \
   "two runs that find no VM at the same moment: the second fails (container name already in use)"
-m vm-boot-force-rm unit:vm lib/agent-shadow/session.zsh \
+m vm-boot-force-rm unit:vmjoin lib/agent-shadow/session.zsh \
   '    _eng_rm "$name"' '    _eng_rm -f "$name"' \
   "starting the project VM kills one another run has just started (and its session)"
-m vm-boot-no-wait-for-listing unit:vm lib/agent-shadow/session.zsh \
+m vm-boot-no-wait-for-listing unit:vmjoin lib/agent-shadow/session.zsh \
   '      sleep 0.5
     done
     (( listed )) || break' '      break

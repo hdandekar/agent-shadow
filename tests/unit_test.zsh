@@ -21,7 +21,7 @@ LIB="${REPO_ROOT}/lib/agent-shadow"
 
 # Section keys, in the order they run. A section reads only what the setup below defines,
 # never what an earlier section left behind, so any of them can run alone.
-SECTIONS=(install help registry rm integrity git egress traffic image engine list usage mise env vm)
+SECTIONS=(install help registry rm integrity git egress traffic image engine list usage mise env vm vmjoin)
 ONLY=""
 while (( $# )); do
   case "$1" in
@@ -43,7 +43,8 @@ TEST_COUNT=0 PASS_COUNT=0 FAIL_COUNT=0
 
 T="${$(mktemp -d "${TMPDIR:-/tmp}/agent-shadow-unit.XXXXXX"):A}"
 # Stop what the tests started in the background (keeper scripts loop until told), then clean up
-trap 'pkill -P $$ 2>/dev/null; rm -rf "$T"' EXIT
+# (|| true: with nothing to stop, pkill fails, and set -e would end the trap before the rm)
+trap 'pkill -P $$ 2>/dev/null || true; rm -rf "$T"' EXIT
 trap 'exit 130' INT TERM HUP   # zsh skips the EXIT trap when killed by a signal: exit normally instead
 export XDG_CONFIG_HOME="${T}/config"
 mkdir -p "$XDG_CONFIG_HOME"
@@ -808,85 +809,129 @@ if section vm "Project VM sessions (the keeper and session scripts, run as real 
 vm_script() { zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; print -r -- "${(P)2}"' x "$LIB" "$1"; }
 KEEPER_SH="$(vm_script VM_KEEPER_SH)" SESSION_SH="$(vm_script VM_SESSION_SH)" JOIN_SH="$(vm_script VM_JOIN_SH)"
 alive() { kill -0 "$1" 2>/dev/null && print alive || print gone; }
-vm_dir() { export AGENT_SHADOW_RUNDIR="${T}/vm-$1/run"; }
+# ended <pid> : waits up to 8 s for the VM's keeper to end (it looks once a second): gone or alive.
+# Only for "it ends": a check that the VM stays must wait its full time before asking `alive`.
+ended() { local i; for (( i = 0; i < 80; i++ )); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done; alive "$1"; }
 export AGENT_SHADOW_STARTUP=2 AGENT_SHADOW_AS_AGENT=env
 
-vm_dir a; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 2; exit 7' & sp=$!
-sleep 1
-assert_equal "the VM runs while a session runs" "alive" "$(alive $kp)"
-rc=0; wait $sp || rc=$?
-assert_equal "the session's exit code is kept" "7" "$rc"
-sleep 2.5
-assert_equal "the VM ends after its last session" "gone" "$(alive $kp)"
-out="$(sh -c "$SESSION_SH" s "" echo SHOULD-NOT-RUN 2>&1 || true)"
-assert_contains "a session that finds the VM closing says to run again" "was just closing. Run the command again." "$out"
-assert_not_contains "…and doesn't start its program" "SHOULD-NOT-RUN" "$out"
+vm_last_session() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 2; exit 7' & sp=$!
+  sleep 1
+  assert_equal "the VM runs while a session runs" "alive" "$(alive $kp)"
+  rc=0; wait $sp || rc=$?
+  assert_equal "the session's exit code is kept" "7" "$rc"
+  assert_equal "the VM ends after its last session" "gone" "$(ended $kp)"
+  out="$(sh -c "$SESSION_SH" s "" echo SHOULD-NOT-RUN 2>&1 || true)"
+  assert_contains "a session that finds the VM closing says to run again" "was just closing. Run the command again." "$out"
+  assert_not_contains "…and doesn't start its program" "SHOULD-NOT-RUN" "$out"
+}
 
-vm_dir b; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp1=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 4' & sp2=$!
-wait $sp1; sleep 2
-assert_equal "ending one session leaves the VM to the others (claude exits, bash goes on)" "alive" "$(alive $kp)"
-wait $sp2; sleep 2.5
-assert_equal "…and the VM ends with the last of them" "gone" "$(alive $kp)"
+vm_two_sessions() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp1=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 4' & sp2=$!
+  wait $sp1; sleep 2
+  assert_equal "ending one session leaves the VM to the others (claude exits, bash goes on)" "alive" "$(alive $kp)"
+  wait $sp2
+  assert_equal "…and the VM ends with the last of them" "gone" "$(ended $kp)"
+}
 
-vm_dir c; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c '(sleep 6) >/dev/null 2>&1 & exit 0'
-sleep 3
-assert_equal "only the program counts: a process it left behind doesn't keep the VM (servers: use start)" "gone" "$(alive $kp)"
+vm_left_behind() {   # the process left behind outlives the 8 s `ended` waits
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c '(sleep 12) >/dev/null 2>&1 & exit 0'
+  assert_equal "only the program counts: a process it left behind doesn't keep the VM (servers: use start)" "gone" "$(ended $kp)"
+}
 
-vm_dir d; sh -c "$KEEPER_SH" k keep & kp=$!
-sleep 4
-assert_equal "a VM from 'start' stays without sessions" "alive" "$(alive $kp)"
-kill $kp; sleep 1.5
-assert_equal "…until it is stopped" "gone" "$(alive $kp)"
+vm_start_keeps() {
+  sh -c "$KEEPER_SH" k keep & kp=$!
+  sleep 4
+  assert_equal "a VM from 'start' stays without sessions" "alive" "$(alive $kp)"
+  kill $kp
+  assert_equal "…until it is stopped" "gone" "$(ended $kp)"
+}
 
-vm_dir e; sh -c "$KEEPER_SH" k & kp=$!
-sleep 1; : > "${AGENT_SHADOW_RUNDIR}/keep"; sleep 3.5
-assert_equal "'start' on a VM that 'run' started keeps it" "alive" "$(alive $kp)"
-kill $kp 2>/dev/null; wait $kp 2>/dev/null || true
+vm_start_after_run() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sleep 1; : > "${AGENT_SHADOW_RUNDIR}/keep"; sleep 3.5
+  assert_equal "'start' on a VM that 'run' started keeps it" "alive" "$(alive $kp)"
+  kill $kp 2>/dev/null; wait $kp 2>/dev/null || true
+}
 
-vm_dir f; sh -c "$KEEPER_SH" k & kp=$!
-sleep 4
-assert_equal "a VM no session reaches ends after the startup window" "gone" "$(alive $kp)"
+vm_no_session() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  assert_equal "a VM no session reaches ends after the startup window" "gone" "$(ended $kp)"
+}
 
 # Joining: the claim written by the join holds the VM open until the session starts
-vm_dir g; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
-sleep 0.5; sh -c "$JOIN_SH" j c1; rc=$?
-assert_equal "joining a running VM succeeds" "0" "$rc"
-wait $sp; sleep 3
-assert_equal "a joined VM doesn't close before the joining session starts (its last session ended meanwhile)" "alive" "$(alive $kp)"
-sh -c "$SESSION_SH" s c1 sh -c 'ls "$AGENT_SHADOW_RUNDIR/sessions"' > "${T}/vm-g.out"
-assert_not_contains "the session takes over the claim (removes it)" "claim-c1" "$(<"${T}/vm-g.out")"
-sleep 2.5
-assert_equal "…and the VM ends with that session" "gone" "$(alive $kp)"
-rc=0; sh -c "$JOIN_SH" j c2 || rc=$?
-assert_equal "joining a VM that is closing is refused (4), so a new one is started" "4" "$rc"
+vm_join() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
+  sleep 0.5; rc=0; sh -c "$JOIN_SH" j c1 || rc=$?
+  assert_equal "joining a running VM succeeds" "0" "$rc"
+  wait $sp; sleep 3
+  assert_equal "a joined VM doesn't close before the joining session starts (its last session ended meanwhile)" "alive" "$(alive $kp)"
+  out="$(sh -c "$SESSION_SH" s c1 sh -c 'ls "$AGENT_SHADOW_RUNDIR/sessions"')"
+  assert_not_contains "the session takes over the claim (removes it)" "claim-c1" "$out"
+  assert_equal "…and the VM ends with that session" "gone" "$(ended $kp)"
+  rc=0; sh -c "$JOIN_SH" j c2 || rc=$?
+  assert_equal "joining a VM that is closing is refused (4), so a new one is started" "4" "$rc"
+}
 
-vm_dir h; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
-sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/lock"; wait $sp; sleep 2.5
-assert_equal "the VM doesn't close while a join holds the lock" "alive" "$(alive $kp)"
-rmdir "${AGENT_SHADOW_RUNDIR}/lock"; sleep 2
-assert_equal "…and closes after it, with no session left" "gone" "$(alive $kp)"
+vm_join_lock() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
+  sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/lock"; wait $sp; sleep 2.5
+  assert_equal "the VM doesn't close while a join holds the lock" "alive" "$(alive $kp)"
+  rmdir "${AGENT_SHADOW_RUNDIR}/lock"
+  assert_equal "…and closes after it, with no session left" "gone" "$(ended $kp)"
+}
 
-AGENT_SHADOW_CLAIM_TTL=2 vm_dir i; AGENT_SHADOW_CLAIM_TTL=2 sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" true; sh -c "$JOIN_SH" j lost
-sleep 4.5
-assert_equal "a claim whose session never came expires" "gone" "$(alive $kp)"
+vm_lost_claim() {
+  AGENT_SHADOW_CLAIM_TTL=2 sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" true; sh -c "$JOIN_SH" j lost
+  assert_equal "a claim whose session never came expires" "gone" "$(ended $kp)"
+}
 
 # A claim the keeper listed but can't read any more was just taken over by its session, whose own
 # entry the keeper's list may miss: counted as running (e2e saw a joined session killed, exit 137).
 # The race itself can't be timed here; a claim that can't be read (a folder) stands in for it.
-vm_dir j; sh -c "$KEEPER_SH" k & kp=$!
-sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"; : > "${AGENT_SHADOW_RUNDIR}/started"; sleep 3
-assert_equal "a claim that can't be read keeps the VM open (its session has just started)" "alive" "$(alive $kp)"
-rmdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"; sleep 2.5
-assert_equal "…and the VM ends once it is gone" "gone" "$(alive $kp)"
-unset AGENT_SHADOW_RUNDIR AGENT_SHADOW_STARTUP AGENT_SHADOW_AS_AGENT
+vm_taken_claim() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"; : > "${AGENT_SHADOW_RUNDIR}/started"; sleep 3
+  assert_equal "a claim that can't be read keeps the VM open (its session has just started)" "alive" "$(alive $kp)"
+  rmdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"
+  assert_equal "…and the VM ends once it is gone" "gone" "$(ended $kp)"
+}
 
+# The scenarios mostly wait, and each has its own run dir, so they run at the same time: each in a
+# subshell, its output and counts in files, reported here in order. One that stops before its end
+# (a crash, not a failed check) stops the suite, as it would outside a subshell.
+scenarios=(vm_last_session vm_two_sessions vm_left_behind vm_start_keeps vm_start_after_run
+           vm_no_session vm_join vm_join_lock vm_lost_claim vm_taken_claim)
+spids=()
+for v in "${scenarios[@]}"; do
+  mkdir -p "${T}/${v}"
+  ( export AGENT_SHADOW_RUNDIR="${T}/${v}/run"; PASS_COUNT=0 FAIL_COUNT=0
+    "$v"; print "$PASS_COUNT $FAIL_COUNT" > "${T}/${v}/counts" ) > "${T}/${v}/log" 2>&1 &
+  spids+=($!)
+done
+for p in "${spids[@]}"; do wait "$p" || true; done
+for v in "${scenarios[@]}"; do
+  cat "${T}/${v}/log"
+  if [[ ! -s "${T}/${v}/counts" ]]; then
+    grep -F '[FAIL]' "${T}/${v}/log" >/dev/null || print -r -- "  scenario ${v} stopped before its end"
+    exit 1
+  fi
+  read -r p f < "${T}/${v}/counts"
+  PASS_COUNT=$(( PASS_COUNT + p )) FAIL_COUNT=$(( FAIL_COUNT + f )) TEST_COUNT=$(( TEST_COUNT + p + f ))
+done
+unset AGENT_SHADOW_STARTUP AGENT_SHADOW_AS_AGENT
+fi
+
+# ---------------------------------------------------------------------------
+if section vmjoin "Project VM: joining a running one or booting it (host side; no waiting)"; then
+# ---------------------------------------------------------------------------
 out="$(zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; _eng() { print -u2 -r -- "$*"; }
   _vm_create 0 img:1 --name agent-demo; print -u2 -r -- SPLIT; _vm_create 1 img:1 --name agent-demo' x "$LIB" 2>&1)"
 assert_contains "a VM started by run is removed when it ends (--rm)" "run --detach --rm --name agent-demo img:1 /bin/sh -c" "${out%%SPLIT*}"
