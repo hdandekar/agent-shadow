@@ -278,7 +278,7 @@ to your append file, `run` warns that the image is out of date. It keeps working
 
 `ubuntu26` (Ubuntu 26.04) is also available: `agent-shadow init --distro ubuntu26`, then
 `register --distro ubuntu26` or `run --distro ubuntu26`. Other distributions are on the
-[roadmap](ROADMAP.md#issue-1-more-linux-distributions-fedora-almalinux-alpine-).
+[roadmap](https://github.com/hdandekar/agent-shadow/issues/7).
 
 ### Resetting and removing
 
