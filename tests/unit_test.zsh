@@ -642,6 +642,32 @@ assert_equal "volumes: a registered workspace's home and the toolchains; not hom
 out="$(us 'print -l agent-app shadow-proxy-app agent-bash-app agent-other buildkit | _usage_pick_containers')"
 assert_equal "containers: a registered workspace's VM, sessions and proxy; not agent-* of other tools" \
   "agent-app	app|shadow-proxy-app	app|agent-bash-app	app" "${(j:|:)${(f)out}}"
+assert_equal "others: what agent-shadow doesn't own; Apple's builder (own line) left out" "osc52test|home-x" \
+  "$(AGENT_SHADOW_ENGINE=container us 'print -l agent-app osc52test buildkit home-x "" | _usage_others agent-app home-app' | paste -sd'|' -)"
+assert_equal "others: on Docker/Podman a container named buildkit is just another container" "buildkit" \
+  "$(AGENT_SHADOW_ENGINE=docker us 'print -l agent-app buildkit | _usage_others agent-app')"
+mkdir -p "${UC}/apple/volumes/home-other" "${UC}/apple/containers/osc52test" "${UC}/apple/containers/agent-app" "${UC}/apple/containers/buildkit"
+head -c 1000000 /dev/urandom > "${UC}/apple/volumes/home-other/volume.img"
+head -c 3000000 /dev/urandom > "${UC}/apple/containers/osc52test/disk.img"
+head -c 1000000 /dev/urandom > "${UC}/apple/containers/agent-app/disk.img"
+head -c 1000000 /dev/urandom > "${UC}/apple/containers/buildkit/disk.img"
+[[ -f "${UC}/apple/volumes/home-app/volume.img" ]] || head -c 2000000 /dev/urandom > "${UC}/apple/volumes/home-app/volume.img"
+fake_lists='_volume_names() { print -l home-app home-other; }
+  _container_names() { print -l agent-app osc52test buildkit; }
+  _image_exists() { return 1; }; _eng_df_totals() { :; }'
+out="$(AGENT_SHADOW_ENGINE=container us "$fake_lists; cmd_usage")"
+others="$(print -r -- "$out" | awk '/Not agent-shadow.s \(/ { on = 1 } on')"
+own="$(print -r -- "$out" | awk '/Not agent-shadow.s \(/ { exit } 1')"
+assert_contains "usage lists another tool's container under 'Not agent-shadow's', with its size" "osc52test" "$others"
+assert_contains "…and another tool's volume" "home-other" "$others"
+assert_equal "…but none of agent-shadow's own items, and not Apple's builder" "" \
+  "$(print -r -- "$others" | awk '$1 == "home-app" || $1 == "agent-app" || $1 == "buildkit"')"
+own_total="$(us 'print -r -- "$(_human_bytes $(( $(_eng_volume_bytes home-app) + $(_eng_container_bytes agent-app) )))"')"
+assert_contains "agent-shadow's total counts only its own items" "agent-shadow uses ${own_total}" "$own"
+other_total="$(us 'print -r -- "$(_human_bytes $(( $(_eng_volume_bytes home-other) + $(_eng_container_bytes osc52test) )))"')"
+assert_contains "the others get their own total, and how to remove them" \
+  "Not agent-shadow's: ${other_total}; agent-shadow never removes these ('container rm NAME', 'container volume rm NAME')." "$others"
+rm -rf "${UC}/apple/volumes/home-other" "${UC}/apple/containers"
 assert_equal "a part two images share (one snapshot) is counted once in the total" "105" \
   "$(us 'print -l "d1 100" "d1 100" "d2 5" | _usage_sum')"
 head -c 2000000 /dev/urandom > "${UC}/apple/volumes/home-app/volume.img"

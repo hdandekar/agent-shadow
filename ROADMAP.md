@@ -68,3 +68,76 @@ On Windows, WSL2 mounts the Windows drives under `/mnt/c/Users/<user>/` by defau
 in WSL2 can read Windows credentials (`.ssh`, `.aws`), browser data and personal files, and can delete them.
 - Detect WSL2 (`/proc/sys/fs/binfmt_misc/WSLInterop` / `WSL_DISTRO_NAME`).
 - Refuse `/mnt/<drive>`, `/mnt/<drive>/Users`, etc. in `cmd_register.zsh`, and warn when registering projects on slow `/mnt/<drive>` DrvFs mounts.
+
+---
+
+### Issue 3: Remote editing over SSH (Zed, VS Code)
+
+- **Status:** Idea, needs more thought. A probe of the transport is pending on Mac and Linux.
+
+#### Goal
+Edit a workspace from Zed or VS Code on the Mac while the editor's server and language servers run inside the
+workspace VM, next to the project's toolchains. The Mac then needs only the editor: no language servers, SDKs or
+libraries installed on the host. `agent-shadow connect` already gives a shell; this is for editors that work
+over SSH (Zed remote projects, VS Code Remote-SSH). Connecting *out* to remote servers is not part of this:
+SSH keys stay off the VM (docs/SECURITY.md §1).
+
+#### Proposed approach: SSH through `exec`, no listening port
+```
+# ~/.ssh/config
+Host shadow-<slug>
+  ProxyCommand agent-shadow ssh-proxy <slug>
+```
+`ssh-proxy` joins the workspace VM the way `run`/`connect` do (`_vm_joinable`, so the session is counted and
+the VM doesn't close under the editor) and runs `sshd -i` as `agent` through `<engine> exec -i`. Nothing listens
+on the network, so the loopback-only port rule is untouched and `--isolated` works the same.
+- Image: `openssh-server`; key login only, with the user's **public** key; `sshd` runs as `agent`, not root.
+- Host key kept in the workspace's `/home/agent` volume, so the fingerprint doesn't change between VMs.
+- PATH and mise variables set with `sshd`'s `SetEnv`, so language servers find the toolchains without relying on
+  the editor starting a login shell.
+- Files changed during an SSH session reported like `connect`'s.
+
+#### Where the editor's pieces live
+- **Editor server** (`~/.zed_server`, `~/.vscode-server`): per workspace in `/home/agent`. It must match the
+  editor version on the Mac exactly and needs writable state, so it can't live in the read-only `/opt/mise`
+  or the base image. `wash` removes it; the editor reinstalls it.
+- **Language servers** (`rust-analyzer`, `gopls`, `pyright`, …): shared, installed once with `agent-shadow tools`
+  into `mise-store`, with the editor pointed at the one on PATH (per-language settings in Zed and VS Code).
+
+#### Requirement: keep disk usage flat
+Editor support must not keep growing disk use per workspace or per editor update.
+- **Where it grows:** an editor server copy in every workspace's `/home/agent`; old server versions left behind
+  after each editor update (VS Code keeps one folder per release under `~/.vscode-server/bin/`); language
+  servers and extensions each editor downloads for itself.
+- **Language servers:** shared only, installed once with `agent-shadow tools` into `mise-store`; turn off the
+  editors' own downloads and point them at PATH. Nothing language-specific per workspace.
+- **Editor server:** options to weigh:
+  1. One read-only shared copy per editor version (a store like `mise-store`, filled by a gated command the
+     way `tools` is), with the editor's install path pointed at it (VS Code `remote.SSH.serverInstallPath`;
+     Zed: unknown). A writable volume can't be shared, because Apple `container` attaches it to one VM at a time.
+     Cost: a manual step after each editor update.
+  2. Per workspace, but only the current version: `ssh-proxy` removes older server versions when a newer one
+     is in use. Simple; still one copy per workspace.
+- **Extensions and editor state:** per workspace and writable; keep them out of the shared stores.
+- **Image:** only `openssh-server` (once, shared by all workspaces); nothing editor-specific in the base image.
+- **Visible:** `agent-shadow usage` lists editor servers per workspace, and `wash` removes them.
+
+#### Target layout to test against
+One workspace per customer, several repos inside: e.g. `custA/` (4 repos, one language each) and `custB/`
+(3 repos, one language, different Python versions per repo), each registered once. Expected: one editor
+server per customer (not per repo); each repo opened as its own editor window on the same host
+(`shadow-custA:/workspace/repo1`), so language servers start in that repo and mise picks its versions.
+To verify: what happens when the whole customer folder is opened as one window (language servers start at
+`/workspace`, so per-repo versions of one language may not be picked).
+
+#### Open questions
+- Does `container exec -i` carry SSH's binary stream reliably (bulk transfer, several sessions at once, TCP
+  forwarding for VS Code)? How long does a fresh connection take?
+- Editor downloads: both editors fetch their server (and often language servers) from the internet inside the
+  VM. On `--isolated` these hosts need allowlisting, or the editor uploads the server from the Mac (both have
+  a setting; not yet verified).
+- Memory: editor server plus language servers may need more than the default VM memory.
+- Trust: the editor server lives where the agent can write, so it is as untrusted as the agent, and the editor
+  on the Mac talks to it (same concern as docs/SECURITY.md §4).
+- Tests: unit test for the generated `sshd` config and proxy command, an e2e check with a real `ssh` login on
+  Mac and Linux, a mutant, and README / SECURITY.md / TESTING.md updates.

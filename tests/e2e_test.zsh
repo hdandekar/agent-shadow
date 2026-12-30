@@ -553,7 +553,15 @@ sec_usage() {
   check "the toolchain volume is listed with its size" 'sized "$AGENT_SHADOW_MISE_VOLUME" nonzero'
   check "each workspace's home volume is listed with its size" 'sized "home-${S1}" && sized "home-${S2}"'
   check "the running workspace container is listed with its size" 'sized "agent-${S1}"'
-  expect_not_in "an unrelated home-* volume is not listed" "$fv"
+  local own_part others_part
+  own_part="$(print -r -- "$OUT" | awk '/Not agent-shadow.s \(/ { exit } 1')"
+  others_part="$(print -r -- "$OUT" | awk '/Not agent-shadow.s \(/ { on = 1 } on')"
+  check "an unrelated home-* volume is not listed as agent-shadow's" '[[ "$own_part" != *"$fv"* ]]'
+  # listed_with_size <text> <name> : a row for <name> in <text> whose size was found (not ?)
+  listed_with_size() { print -r -- "$1" | awk -v n="$2" '$1 == n && $NF != "?" { f = 1 } END { exit !f }'; }
+  check "…but under 'Not agent-shadow's', with its size" 'listed_with_size "$others_part" "$fv"'
+  check "…with their own total and a note that agent-shadow never removes them" \
+    '[[ "$others_part" == *"agent-shadow never removes these"* ]]'
   expect_not_in "every size was found (none unknown)" "sizes shown as ? are not included"
   expect_in "agent-shadow's total" "agent-shadow uses "
   expect_in "the engine's total for everything" "All of "

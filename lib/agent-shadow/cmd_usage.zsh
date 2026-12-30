@@ -2,8 +2,9 @@
 # Only what agent-shadow owns is listed and counted: its images (by their names), the toolchain
 # volume, and the registered workspaces' home volumes and containers (by the registry, never by a
 # bare agent-*/home-* prefix: other tools use those names too). The engine's own total for
-# everything follows, so the rest of the space is accounted for. How each size is measured is in
-# engine.zsh (_eng_image_parts and the helpers after it).
+# everything follows, so the rest of the space is accounted for. The engine's other containers and
+# volumes are listed apart, with their sizes, and never counted as agent-shadow's or removed by it.
+# How each size is measured is in engine.zsh (_eng_image_parts and the helpers after it).
 
 # _usage_pick_volumes : volume names on stdin -> "<name>\t<workspace>" for agent-shadow's own
 _usage_pick_volumes() {
@@ -33,19 +34,33 @@ _usage_pick_containers() {
   return 0
 }
 
+# _usage_others <owned name…> : names on stdin -> those agent-shadow doesn't own (not among the
+# arguments), except Apple's image builder `buildkit`, which has its own line
+_usage_others() {
+  local -a owned=("$@")
+  local n
+  while IFS= read -r n; do
+    [[ -n "$n" ]] || continue
+    (( ${owned[(Ie)$n]} )) && continue
+    [[ "$AGENT_ENGINE" == container && "$n" == buildkit ]] && continue
+    print -r -- "$n"
+  done
+  return 0
+}
+
 # _usage_sum : "<key> <bytes>" lines on stdin -> their total, each key counted once
 _usage_sum() {
   awk 'NF == 2 && $2 ~ /^[0-9]+$/ && !seen[$1]++ { t += $2 } END { printf "%.0f\n", t }'
 }
 
 _usage_row() { printf "%-38s %-26s %10s\n" "$1" "$2" "$(_human_bytes "${3:-}")"; }
-_usage_head() { print -P "\n%B── $1 ──%b"; printf "%-38s %-26s %10s\n" NAME WORKSPACE SIZE; }
+_usage_head() { print -P "\n%B── $1 ──%b"; printf "%-38s %-26s %10s\n" NAME "${2:-WORKSPACE}" SIZE; }
 
 cmd_usage() {
   (( $# == 0 )) || _die "Unknown option for 'usage': $1\n  Usage: agent-shadow usage"
   _registry_init
 
-  local -a parts=() names=()
+  local -a parts=() names=() own_vols=() own_ctrs=() all_vols=() all_ctrs=() others=()
   local unknown=0 img distro p b line name ws
   if [[ "$AGENT_ENGINE" == container && ! -d "$(_apple_data_dir)" ]]; then
     _warn "Apple container's data folder was not found ($(_apple_data_dir)): sizes are unknown."
@@ -66,16 +81,18 @@ cmd_usage() {
   done
 
   _usage_head "Volumes"
-  for line in ${(f)"$(_volume_names | _usage_pick_volumes)"}; do
-    name="${line%%$'\t'*}" ws="${line#*$'\t'}"
+  all_vols=(${(f)"$(_volume_names)"})
+  for line in ${(f)"$(print -rl -- "${all_vols[@]}" | _usage_pick_volumes)"}; do
+    name="${line%%$'\t'*}" ws="${line#*$'\t'}"; own_vols+=("$name")
     b="$(_eng_volume_bytes "$name")"
     [[ -n "$b" ]] && parts+=("volume:${name} ${b}") || unknown=1
     _usage_row "$name" "$ws" "$b"
   done
 
   _usage_head "Containers"
-  for line in ${(f)"$(_container_names -a | _usage_pick_containers)"}; do
-    name="${line%%$'\t'*}" ws="${line#*$'\t'}"
+  all_ctrs=(${(f)"$(_container_names -a)"})
+  for line in ${(f)"$(print -rl -- "${all_ctrs[@]}" | _usage_pick_containers)"}; do
+    name="${line%%$'\t'*}" ws="${line#*$'\t'}"; own_ctrs+=("$name")
     b="$(_eng_container_bytes "$name")"
     [[ -n "$b" ]] && parts+=("container:${name} ${b}") || unknown=1
     _usage_row "$name" "$ws" "$b"
@@ -84,6 +101,28 @@ cmd_usage() {
   print
   local total; total="$(print -rl -- "${parts[@]}" | _usage_sum)"
   print -r -- "agent-shadow uses $(_human_bytes "$total")$( (( unknown )) && print ' (sizes shown as ? are not included)')"
+
+  # The engine's other containers and volumes: shown so the space is explained, never counted above
+  local other_unknown=0
+  for name in ${(f)"$(print -rl -- "${all_ctrs[@]}" | _usage_others "${own_ctrs[@]}")"}; do
+    b="$(_eng_container_bytes "$name")"; others+=("container"$'\t'"${name}"$'\t'"${b}")
+  done
+  for name in ${(f)"$(print -rl -- "${all_vols[@]}" | _usage_others "${own_vols[@]}")"}; do
+    b="$(_eng_volume_bytes "$name")"; others+=("volume"$'\t'"${name}"$'\t'"${b}")
+  done
+  if (( ${#others} )); then
+    local -a oparts=()
+    local kind
+    local eng_label="$AGENT_ENGINE"; [[ "$eng_label" == container ]] && eng_label="Apple container"
+    _usage_head "Not agent-shadow's (other containers and volumes in ${eng_label})" KIND
+    for line in "${others[@]}"; do
+      kind="${line%%$'\t'*}" line="${line#*$'\t'}"; name="${line%%$'\t'*}" b="${line#*$'\t'}"
+      [[ -n "$b" ]] && oparts+=("${kind}:${name} ${b}") || other_unknown=1
+      _usage_row "$name" "$kind" "$b"
+    done
+    print
+    print -r -- "Not agent-shadow's: $(_human_bytes "$(print -rl -- "${oparts[@]}" | _usage_sum)")$( (( other_unknown )) && print ' (sizes shown as ? are not included)'); agent-shadow never removes these ('${AGENT_ENGINE} rm NAME', '${AGENT_ENGINE} volume rm NAME')."
+  fi
 
   local -A all=()
   local k v

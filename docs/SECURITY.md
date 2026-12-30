@@ -62,6 +62,7 @@ The image has a wrapper at `/usr/local/bin/rm`:
 ### Who can see what
 1. **In the same container: yes.** Everything in a session runs as the same user (`agent`), so any process, including the agent and the packages it installs, can read variables passed with `--env` / `--env-file` (`echo $SECRET_KEY`, `/proc/*/environ`). Don't pass production or broad credentials.
 2. **Direct process/environment access in another container: no.** A database or server in a different container runs in a different VM. The agent cannot read its process memory or environment, but it can call services exposed over a network it can reach. This is not a guarantee that the service's data or operations are safe from the agent; use disposable data and credentials, and don't run agent-controlled code in a service container holding sensitive credentials.
+3. **Files in the project folder: yes, all of them.** The whole folder is mounted at `/workspace`, gitignored files such as `.env` included, whether or not you pass them with `--env-file`. Docker, Podman and Apple `container` can't leave selected files out of a folder mount, so keep local secrets outside the project folder and pass in only what a session needs (`--env-file ~/secrets/<project>.env`).
 
 ### What to put in the container
 * ✅ **Safe to load into container:**
@@ -163,7 +164,7 @@ On the default shared `shadow-net`, containers have normal internet access. This
 | :--- | :--- | :--- | :--- |
 | **SSH keys (`~/.ssh`)** | Not mounted | Packages can't read them | — |
 | **Rest of your Mac (`$HOME`, other folders)** | Not mounted | Separate VM | Mac services listening on reachable interfaces are reachable (§6) |
-| **Project folder** | `/workspace`, read-write | Only the registered folder | The agent can change anything in it (§5) |
+| **Project folder** | `/workspace`, read-write | Only the registered folder | The agent can change anything in it (§5) and read everything, gitignored `.env` files included (§3) |
 | **Agent logins and history** | `home-<slug>`, per workspace | Separate per workspace; `wash` resets | Readable by packages the agent runs (§3) |
 | **Shared runtimes** | `/opt/mise`, read-only | A session can't change them | Per-workspace `/home/agent` is writable and persists |
 | **Published ports** | Host side bound to Mac `127.0.0.1`; guest loopback is separate | Published port is bound to the Mac's loopback | — |

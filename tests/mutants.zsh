@@ -169,6 +169,12 @@ m install-blocks-linux unit:install install.sh \
 m usage-counts-foreign-volumes unit:usage lib/agent-shadow/cmd_usage.zsh \
   '    elif [[ "$v" == home-?* ]] && (( ${slugs[(Ie)${v#home-}]} )); then' '    elif [[ "$v" == home-?* ]]; then' \
   "usage counts other tools' home-* volumes as agent-shadow's"
+m usage-others-lists-builder unit:usage lib/agent-shadow/cmd_usage.zsh \
+  '    [[ "$AGENT_ENGINE" == container && "$n" == buildkit ]] && continue' '    true' \
+  "usage lists Apple's image builder twice (its own line and under not agent-shadow's)"
+m usage-others-lists-own unit:usage lib/agent-shadow/cmd_usage.zsh \
+  '    (( ${owned[(Ie)$n]} )) && continue' '    true' \
+  "usage lists agent-shadow's own volumes and containers again as not agent-shadow's"
 m usage-shared-part-twice unit:usage lib/agent-shadow/cmd_usage.zsh \
   'NF == 2 && $2 ~ /^[0-9]+$/ && !seen[$1]++ { t += $2 }' 'NF == 2 && $2 ~ /^[0-9]+$/ { t += $2 }' \
   "usage counts an image snapshot two images share twice"
