@@ -26,7 +26,7 @@ set -uo pipefail
 SCRIPT_DIR="${${(%):-%x}:A:h}"
 REPO_ROOT="${SCRIPT_DIR:h}"
 BIN="${REPO_ROOT}/bin/agent-shadow"
-SECTIONS=(tools run lifecycle network egress wash registry traffic usage doctor stopall uninstall)
+SECTIONS=(tools run mounts mise home env share lifecycle network egress wash registry traffic usage doctor stopall uninstall)
 
 ONLY="" KEEP=0
 while (( $# )); do
@@ -68,13 +68,21 @@ export AGENT_SHADOW_ENGINE="$ENG"
 # ---------------------------------------------------------------------------
 mkdir -p "${REPO_ROOT}/tests/tmp"
 LOG="${REPO_ROOT}/tests/tmp/e2e-${ENG}-$(date +%Y%m%d-%H%M%S).log"
+: > "$LOG"
+# Keep this engine's 10 newest logs (this run's included); nothing else in tests/tmp is touched
+rm -f -- "${REPO_ROOT}"/tests/tmp/e2e-${ENG}-<->-<->.log(N.om[11,-1])
 exec > >(tee -a "$LOG") 2>&1
 
 PASS=0 FAIL=0 SKIP=0
 local -a FAILED=()
 OUT="" RC=0 LAST=""
 _say()    { print -P "%F{cyan}[e2e]%f $*"; }
-section() { print -P "\n%B── $1 ──%b"; }
+# Each section prints how long it took when the next one starts (and at the end)
+zmodload zsh/datetime
+T_START=$EPOCHREALTIME SEC_NAME="" SEC_START=0
+elapsed() { printf "%.1fs" $(( EPOCHREALTIME - $1 )); }
+section_time() { [[ -n "$SEC_NAME" ]] && print -P "%F{8}  (${SEC_NAME}: $(elapsed $SEC_START))%f"; SEC_NAME=""; }
+section() { section_time; SEC_NAME="${1%%:*}" SEC_START=$EPOCHREALTIME; print -P "\n%B── $1 ──%b"; }
 pass()    { PASS=$(( PASS + 1 )); print -P "%F{green}  ✓ PASS%f $1"; }
 skip()    { SKIP=$(( SKIP + 1 )); print -P "%F{yellow}  - SKIP%f $1 ($2)"; }
 fail() {
@@ -143,6 +151,9 @@ eng_stop() {
     command "$ENG" stop -t 2 "$1" >/dev/null 2>&1 || true
   fi
 }
+# Command for containers that only have to run. Stops at once when told to: a plain `sleep` as a
+# container's main process ignores the stop signal, and each stop then waits for the engine's timeout.
+IDLE=(sh -c 'trap "exit 0" TERM INT; sleep 600 & wait')
 
 # ---------------------------------------------------------------------------
 # Preflight
@@ -186,6 +197,8 @@ REG="${XDG_CONFIG_HOME}/agent-shadow/workspaces"
 _say "id ${PFX}, temp ${ROOT}, toolchain volume ${AGENT_SHADOW_MISE_VOLUME}"
 
 cleanup() {
+  section_time
+  local t0=$EPOCHREALTIME
   print -P "\n%B── cleanup ──%b"
   if (( KEEP )); then _say "--keep: resources named *${PFX}* and ${ROOT} were left in place"; return; fi
   local c v n
@@ -200,10 +213,11 @@ cleanup() {
   rm -rf "$ROOT"
   local left="$( { c_names -a; v_names; n_names; } | grep -F -- "$PFX" || true)"
   [[ -z "$left" ]] && _say "removed everything named *${PFX}*" || _say "could not remove: ${left//$'\n'/ }"
+  print -P "%F{8}  (cleanup: $(elapsed $t0))%f"
 }
 summary() {
   cleanup
-  print -P "\n%B  Results: ${PASS} passed, ${FAIL} failed, ${SKIP} skipped%b"
+  print -P "\n%B  Results: ${PASS} passed, ${FAIL} failed, ${SKIP} skipped%b in $(elapsed $T_START)"
   (( FAIL )) && print -l "  Failed:" "${FAILED[@]/#/    - }"
   print "  Log: ${LOG}"
 }
@@ -238,6 +252,14 @@ sec_tools() {
   section "tools: installed toolchains reach every kind of session"
   CWD="$ROOT"; as tools ls
   expect_in "tools ls lists node" "node"
+  # The test volume is kept between runs. A tool a broken run left in its config (once: python, from
+  # the mise-writable mutant) is looked up online by every mise command: +5 s per tools call.
+  # Not in a mutant's run (fail-fast): it would count as catching the mutant.
+  if [[ "$AGENT_SHADOW_MISE_VOLUME" == shadow-e2e-mise && -z "${AGENT_SHADOW_FAIL_FAST:-}" ]]; then
+    local extra; extra="$(print -r -- "$OUT" | awk 'NF > 1 && $(NF-1) == "/opt/mise/config.toml" && $1 != "node" { print $1 }')"
+    [[ -z "$extra" ]] && pass "the test toolchain volume holds only node" || \
+      fail "the test toolchain volume holds only node" "left by an earlier run: ${extra//$'\n'/ }. Remove the volume (${ENG} volume rm ${AGENT_SHADOW_MISE_VOLUME}); the next run makes a new one"
+  fi
   CWD="$W1"; as run bash -c 'node --version'
   expect_in "node from the toolchain volume runs in 'run'" "v24."
   as start; need "start background container"
@@ -255,20 +277,35 @@ sec_tools() {
 
 # ---------------------------------------------------------------------------
 sec_run() {
-  section "run: mounts, toolchains, state, environment"
+  section "run: user, exit code, the VM ends with its program"
   CWD="$W1"
   as run bash -c 'echo "USER=$(id -un) UID=$(id -u)"'
   expect_in "session runs as non-root user 'agent'" "USER=agent"
   expect_not_in "session does not run as uid 0" "UID=0"
-  as run bash -c 'node -e "console.log(6*7)"'
-  expect_in "node executes code in the sandbox" "42"
-  wait_for "the project VM to end after the program" '! exists_container "agent-${S1}"' 20
+  wait_for "the project VM to end after the program" '! running "agent-${S1}"' 20
+  wait_for "…and to be removed" '! exists_container "agent-${S1}"' 10
   check "the project VM is gone once the program exits (not running)" '! running "agent-${S1}"'
   check "…and not left behind stopped either (removed)" '! exists_container "agent-${S1}"'
   LAST="print exit | agent-shadow run bash   (interactive shell, ends with exit)"
   RC=0; OUT="$(print exit | (cd "$W1" && "$BIN" run bash 2>&1))" || RC=$?
   wait_for "the project VM to end after the shell" '! exists_container "agent-${S1}"' 20
   check "an interactive run bash that exits leaves no container behind" '! exists_container "agent-${S1}"'
+  as run bash -c 'exit 7'
+  expect_rc "the session's exit code is returned" 7
+  # A program given by path whose name has characters container names don't allow ('@', '.')
+  print -l '#!/bin/sh' 'echo BY-PATH-OK' > "${W1}/e2e@tool.sh"; chmod +x "${W1}/e2e@tool.sh"
+  as run ./e2e@tool.sh
+  expect_in "run ./e2e@tool.sh works (container name is derived safely from the program name)" "BY-PATH-OK"
+  rm -f "${W1}/e2e@tool.sh"
+  as run bash -c 'echo "#!/bin/sh" > /workspace/.git/hooks/pre-commit'
+  expect_in "a git hook written by the session is reported" "added     .git/hooks/pre-commit"
+  rm -f "${W1}/.git/hooks/pre-commit"
+}
+
+# ---------------------------------------------------------------------------
+sec_mounts() {
+  section "mounts: the project and the shared toolchains"
+  CWD="$W1"
   print HOSTDATA > "${W1}/host.txt"
   as run bash -c 'cat /workspace/host.txt; echo FROM-CONTAINER > /workspace/from-container.txt'
   expect_in "project folder is visible at /workspace" "HOSTDATA"
@@ -284,6 +321,12 @@ sec_run() {
   CWD="$W1"
   as run bash -c 'touch /opt/mise/.e2e-probe 2>/dev/null && echo MISE=writable || echo MISE=readonly'
   expect_in "/opt/mise (shared toolchains) is read-only in a session" "MISE=readonly"
+}
+
+# ---------------------------------------------------------------------------
+sec_mise() {
+  section "mise in a session: shared toolchains, project tools"
+  CWD="$W1"
   as run bash -c 'mise use -g python@3.12'
   expect_nonzero "mise use -g (tools for every project) inside a session is refused"
   expect_in "…and names the host command instead" "agent-shadow tools use -g python@3.12"
@@ -296,28 +339,35 @@ sec_run() {
   expect_in "…and it runs" "jq-1.7.1"
   expect_in "…from the project's /home/agent volume, not the shared store" "/home/agent/.local/share/mise/installs/jq"
   rm -f "${W1}/mise.toml"
+}
+
+# ---------------------------------------------------------------------------
+sec_home() {
+  section "home: /home/agent persists between sessions"
+  CWD="$W1"
   as run bash -c "echo TOKEN-${PFX} > /home/agent/.e2e-token"
   # the next run must start a new VM: joining the one still closing would find the token in that
   # VM's own filesystem, with or without the home volume
   wait_for "the project VM to end before the next session" '! exists_container "agent-${S1}"' 20
   as run bash -c 'cat /home/agent/.e2e-token'
   expect_in "/home/agent survives between sessions (per-workspace volume)" "TOKEN-${PFX}"
+}
+
+# ---------------------------------------------------------------------------
+sec_env() {
+  section "environment and prompt of a session"
+  CWD="$W1"
   export E2E_HOSTVAR=fromhost
   as run --env A=1 --env E2E_HOSTVAR --env-file "${ROOT}/e2e.env" bash -c 'echo "A=$A H=$E2E_HOSTVAR F=$E2E_FILEVAR"'
   expect_in "--env KEY=VAL, --env KEY (from the host) and --env-file arrive" "A=1 H=fromhost F=fromfile"
-  as run bash -c 'exit 7'
-  expect_rc "the session's exit code is returned" 7
-  # A program given by path whose name has characters container names don't allow ('@', '.')
-  print -l '#!/bin/sh' 'echo BY-PATH-OK' > "${W1}/e2e@tool.sh"; chmod +x "${W1}/e2e@tool.sh"
-  as run ./e2e@tool.sh
-  expect_in "run ./e2e@tool.sh works (container name is derived safely from the program name)" "BY-PATH-OK"
-  rm -f "${W1}/e2e@tool.sh"
   as run bash -ic 'printf "PROMPT=%s\n" "${PS1@P}"'
   expect_in "an interactive shell's prompt names the workspace" "[agent-shadow:${W1:t}]"
-  as run bash -c 'echo "#!/bin/sh" > /workspace/.git/hooks/pre-commit'
-  expect_in "a git hook written by the session is reported" "added     .git/hooks/pre-commit"
-  rm -f "${W1}/.git/hooks/pre-commit"
+}
 
+# ---------------------------------------------------------------------------
+sec_share() {
+  section "share: sessions of one project share its VM; two projects at once"
+  CWD="$W1"
   # One VM per project, shared by its sessions (`run claude` in one terminal, `run bash` in another).
   # On Apple container a second VM of the project would fail on home-<slug> (VZErrorDomain Code=2).
   # The previous step's VM closes a few seconds after its program ends. Start only once it is gone:
@@ -325,8 +375,11 @@ sec_run() {
   # the new one, takes the "started it just now" path (seen on the Mac and on Podman).
   wait_for "the previous step's project VM to end" '! exists_container "agent-${S1}"' 20
   check "no project VM is left from the previous step" '! exists_container "agent-${S1}"'
+  # The first session lasts until the checks are done (.e2e-release), 2 minutes at most
+  local hold='for i in $(seq 240); do [ -e /workspace/.e2e-release ] && exit 0; sleep 0.5; done'
+  rm -f "${W1}/.e2e-release"
   local first_log="${ROOT}/first-session.log"
-  (cd "$W1" && "$BIN" run --env E2E_SECRET=first sleep 25 >"$first_log" 2>&1 </dev/null) &
+  (cd "$W1" && "$BIN" run --env E2E_SECRET=first bash -c "$hold" >"$first_log" 2>&1 </dev/null) &
   local first=$!
   # Wait until the first session runs inside its VM, not only until the VM is listed (it can still
   # be booting). If it never gets there, say so and show the first program's output.
@@ -335,7 +388,7 @@ sec_run() {
       'ls /tmp/.agent-shadow/sessions 2>/dev/null | grep -v "^claim-" | grep . >/dev/null' >/dev/null 2>&1
   }
   wait_for "the first session to run in its project VM" 'first_in_vm || ! kill -0 "$first" 2>/dev/null' 120
-  LAST="(cd ${W1:t} && agent-shadow run --env E2E_SECRET=first sleep 25) in the background"
+  LAST="(cd ${W1:t} && agent-shadow run --env E2E_SECRET=first …) in the background"
   OUT="$(cat "$first_log" 2>/dev/null)"; RC="$(kill -0 "$first" 2>/dev/null && print running || print ended)"
   check "the first program's session is running in the project VM before the second starts" 'first_in_vm'
   as run bash -c 'echo "SECOND-OK S=${E2E_SECRET:-none}"'
@@ -352,7 +405,9 @@ sec_run() {
   as run bash -c 'node --version'
   expect_in "another project runs at the same time, with the shared toolchains (read-only mise-store in two VMs)" "v24."
   CWD="$W1"
+  : > "${W1}/.e2e-release"
   wait "$first" 2>/dev/null
+  rm -f "${W1}/.e2e-release"
   wait_for "the project VM to end with its last session" '! exists_container "agent-${S1}"' 20
   check "the project VM is gone after its last session (removed, not left stopped)" '! exists_container "agent-${S1}"'
 }
@@ -461,8 +516,11 @@ SH
 
   # Approval during a session (the watcher reads the real tinyproxy log)
   AGENT_SHADOW_APPROVE=allow as run bash -c '
-    echo "FIRST=$(curl -s -m 20 -o /dev/null -w "%{http_code}" https://example.net/)"; sleep 8
-    echo "SECOND=$(curl -s -m 20 -o /dev/null -w "%{http_code}" https://example.net/)"'
+    echo "FIRST=$(curl -s -m 20 -o /dev/null -w "%{http_code}" https://example.net/)"
+    for i in $(seq 20); do   # the watcher needs a moment to approve and reload the proxy
+      code="$(curl -s -m 20 -o /dev/null -w "%{http_code}" https://example.net/)"; [ "$code" = 200 ] && break; sleep 1
+    done
+    echo "SECOND=$code"'
   expect_not_in "before approval the host is refused" "FIRST=200"
   expect_in "approved during the session, the retry works without a restart" "SECOND=200"
   check "the approval is stored for this workspace only" \
@@ -618,7 +676,7 @@ sec_stopall() {
   section "stop --all: only agent-shadow's containers"
   CWD="$W1"; as start; need "start a workspace container"
   local foreign="agent-${PFX}frgn"
-  sh_ command "$ENG" run -d --name "$foreign" "$BASE_IMG" sleep 600
+  sh_ command "$ENG" run -d --name "$foreign" "$BASE_IMG" "${IDLE[@]}"
   need "start an unrelated container named ${foreign}"
   CWD="$ROOT"; as stop --all
   check "stop --all stopped the workspace container" '! running "agent-${S1}"'
@@ -652,12 +710,12 @@ sec_uninstall() {
   local fv="home-${PFX}frgn" fn="shadow-${PFX}frgn" fc="agent-${PFX}frgn"
   command "$ENG" volume create "$fv" >/dev/null 2>&1
   command "$ENG" network create "$fn" >/dev/null 2>&1
-  command "$ENG" run -d --name "$fc" "$BASE_IMG" sleep 600 >/dev/null 2>&1
+  command "$ENG" run -d --name "$fc" "$BASE_IMG" "${IDLE[@]}" >/dev/null 2>&1
   check "unrelated volume/network/container with agent-shadow-like names exist" \
     'exists_volume "$fv" && exists_network "$fn" && running "$fc"'
   # A container agent-shadow doesn't own holds a workspace's home volume: its removal fails
   local hold="${PFX}hold"
-  command "$ENG" run -d --name "$hold" --volume "home-${S2}:/x" "$BASE_IMG" sleep 600 >/dev/null 2>&1
+  command "$ENG" run -d --name "$hold" --volume "home-${S2}:/x" "$BASE_IMG" "${IDLE[@]}" >/dev/null 2>&1
   local -a uninstall=("${ienv[@]}" AGENT_SHADOW_ENGINE="$ENG" AGENT_SHADOW_IMAGE_PREFIX=shadow-e2e
                       AGENT_SHADOW_MISE_VOLUME="$AGENT_SHADOW_MISE_VOLUME" "${P}/bin/agent-shadow" uninstall --yes)
 

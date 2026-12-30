@@ -5,6 +5,9 @@
 # re-introduces a bug (e.g. mounts /opt/mise read-write, drops the 127.0.0.1 binding), and runs
 # the tests that should notice. A test run that FAILS means the mutant was caught: KILLED (good).
 # A run that still passes means no test noticed: SURVIVED (bad, the test needs work).
+# A run that ends without a failing check of its own sections (a crash, a container of yours in the
+# way, no network during setup) proves nothing: ERROR, never KILLED. A Mac mutant that the suite's
+# setup should catch says so with the pseudo-section "setup" (mac:setup,tools).
 #
 #   zsh tests/mutants.zsh --unit            host-only mutants (fast; any OS)
 #   zsh tests/mutants.zsh --mac             mutants checked by the real-Mac suite (slow)
@@ -66,11 +69,11 @@ m vm-ignores-sessions unit:vm lib/agent-shadow/session.zsh \
 m vm-session-while-closing unit:vm lib/agent-shadow/session.zsh \
   'if [ -e "$d/closing" ]; then' 'if false; then' \
   "a session starts in a VM that is shutting down (and dies with it, without a word)"
-m vm-run-kept unit:vm lib/agent-shadow/session.zsh \
+m vm-run-kept unit:vmjoin lib/agent-shadow/session.zsh \
   'local -a mode=() rm=(--rm)' 'local -a mode=() rm=()' \
   "VMs started by run are left behind after their last session"
 
-m vm-joins-closing unit:vm lib/agent-shadow/session.zsh \
+m vm-joins-closing unit:vmjoin lib/agent-shadow/session.zsh \
   '[ -e "$d/closing" ] && { rmdir "$d/lock"; exit 4; }' 'true' \
   "run joins a VM that is shutting down and fails (container is not running)"
 m vm-claim-ignored unit:vm lib/agent-shadow/session.zsh \
@@ -82,16 +85,16 @@ m vm-taken-claim-closes unit:vm lib/agent-shadow/session.zsh \
 m vm-join-unlocked unit:vm lib/agent-shadow/session.zsh \
   '  mkdir "$d/lock" 2>/dev/null || continue' '  mkdir -p "$d/lock"' \
   "the VM closes while a run is joining it"
-m vm-probe-failure-is-gone unit:vm lib/agent-shadow/session.zsh \
+m vm-probe-failure-is-gone unit:vmjoin lib/agent-shadow/session.zsh \
   '        0) VM_CLAIM="$claim"; return 0 ;;' '        0) VM_CLAIM="$claim"; return 0 ;; 1) return 1 ;;' \
   "a VM that can't run a command yet is taken as gone and a second one is booted (container already exists)"
-m vm-boot-race-fails unit:vm lib/agent-shadow/session.zsh \
+m vm-boot-race-fails unit:vmjoin lib/agent-shadow/session.zsh \
   '    _vm_joinable "$name" && return 1' '    break' \
   "two runs that find no VM at the same moment: the second fails (container name already in use)"
-m vm-boot-force-rm unit:vm lib/agent-shadow/session.zsh \
+m vm-boot-force-rm unit:vmjoin lib/agent-shadow/session.zsh \
   '    _eng_rm "$name"' '    _eng_rm -f "$name"' \
   "starting the project VM kills one another run has just started (and its session)"
-m vm-boot-no-wait-for-listing unit:vm lib/agent-shadow/session.zsh \
+m vm-boot-no-wait-for-listing unit:vmjoin lib/agent-shadow/session.zsh \
   '      sleep 0.5
     done
     (( listed )) || break' '      break
@@ -216,7 +219,7 @@ m stop-skips-change-check mac:lifecycle lib/agent-shadow/cmd_stop.zsh \
   $'  _ok "Stopped workspace container \'${cname}\'."\n  _integrity_check_saved "$slug" "$workspace_root"' \
   $'  _ok "Stopped workspace container \'${cname}\'."' \
   "stop no longer reports files changed since start"
-m second-program-new-vm mac:run lib/agent-shadow/cmd_run.zsh \
+m second-program-new-vm mac:share lib/agent-shadow/cmd_run.zsh \
   '  if _vm_joinable "$cname"; then' '  if false; then' \
   "a second program in a workspace boots its own VM and fails on home-<slug>"
 m reuse-unchecked mac:network lib/agent-shadow/egress.zsh \
@@ -229,7 +232,7 @@ m proxy-default-allow mac:egress lib/agent-shadow/egress.zsh \
   'FilterDefaultDeny Yes' 'FilterDefaultDeny No' "the proxy allows every host"
 m proxy-left-running mac:egress lib/agent-shadow/egress.zsh \
   $'  _egress_stop_proxy_if_idle "$slug"\n  return $rc' '  return $rc' "the proxy keeps running after the session"
-m tools-forces-tty mac:tools lib/agent-shadow/cmd_tools.zsh \
+m tools-forces-tty mac:setup,tools lib/agent-shadow/cmd_tools.zsh \
   '  [[ -t 0 ]] && tty_arg=(--tty)' '  tty_arg=(--tty)' \
   "tools can't run without a terminal (scripts, CI)"
 m tools-gate-off mac:tools lib/agent-shadow/cmd_tools.zsh \
@@ -240,25 +243,22 @@ m tools-stops-foreign mac:stopall lib/agent-shadow/cmd_tools.zsh \
   '  if (( ${#others} )); then' '  if false; then' "tools writes the store while another agent-* container (maybe with it mounted) runs"
 m wash-noop mac:wash lib/agent-shadow/cmd_wash.zsh \
   '  _eng volume rm "$vol_home" >/dev/null 2>&1 || true' '  true' "wash leaves the old /home/agent in place"
-m slug-collision-mac mac:registry lib/agent-shadow/helpers.zsh \
-  '  if ! _registry_lookup_by_slug "$base"; then' '  if true; then' \
-  "two folders with the same name share one /root"
 m stopall-unscoped mac:stopall lib/agent-shadow/cmd_stop.zsh \
   '      _shadow_owns_container "$c" || continue' '      [[ "$c" == agent-* || "$c" == shadow-proxy-* ]] || continue' \
   "stop --all stops other tools' agent-* containers"
-m mise-writable mac:run lib/agent-shadow/session.zsh \
+m mise-writable mac:mounts lib/agent-shadow/session.zsh \
   '    --volume "${MISE_VOLUME[$distro]}:/opt/mise:ro"' '    --volume "${MISE_VOLUME[$distro]}:/opt/mise"' \
   "sessions can change the shared toolchains"
-m workspace-readonly mac:run lib/agent-shadow/session.zsh \
+m workspace-readonly mac:mounts lib/agent-shadow/session.zsh \
   '    --volume "${root}:/workspace"' '    --volume "${root}:/workspace:ro"' "the agent cannot write the project"
-m home-not-persistent mac:run lib/agent-shadow/session.zsh \
+m home-not-persistent mac:home lib/agent-shadow/session.zsh \
   $'    --volume "home-${slug}:/home/agent"\n' '' "/home/agent is lost after every session"
-m env-file-ignored mac:run lib/agent-shadow/session.zsh \
+m env-file-ignored mac:env lib/agent-shadow/session.zsh \
   '      reply+=(--env "$line")' '      true' "--env-file never reaches the container"
 m publish-all-interfaces mac:lifecycle lib/agent-shadow/session.zsh \
   '    a+=(--publish "127.0.0.1:${host_port}:${container_port}")' '    a+=(--publish "$pub")' \
   "the address given with -p (e.g. 0.0.0.0) is passed through instead of 127.0.0.1 (needs an address on en0/en1)"
-m attach-drops-env mac:run,lifecycle lib/agent-shadow/cmd_run.zsh \
+m attach-drops-env mac:env lib/agent-shadow/cmd_run.zsh \
   '  exec_args+=("${env_args[@]}" "${egress_env[@]}")' '  exec_args+=("${egress_env[@]}")' \
   "--env/--env-file never reach the session (they only go to the exec, not into the shared VM)"
 m traffic-closing-vm-reads-nothing unit:traffic lib/agent-shadow/cmd_traffic.zsh \
@@ -288,12 +288,9 @@ m uninstall-forgets-leftovers mac:uninstall lib/agent-shadow/cmd_uninstall.zsh \
   '    (( ${UNINSTALL_KEPT[(Ie)$v]} || ${UNINSTALL_FAILED[(Ie)$v]} )) && left=1' '    true' \
   "uninstall deletes the registry while volumes it couldn't remove are left (nothing finds them again)"
 
-m prompt-no-workspace mac:run lib/agent-shadow/session.zsh \
+m prompt-no-workspace mac:env lib/agent-shadow/session.zsh \
   '  a+=(--env "AGENT_SHADOW_WORKSPACE=${slug}")' '  true' \
   "run and start no longer pass the workspace name the prompt shows"
-m run-keeps-container mac:run lib/agent-shadow/session.zsh \
-  'local -a mode=() rm=(--rm)' 'local -a mode=() rm=()' \
-  "run leaves its container behind after the program exits"
 m owner-first-match unit:registry lib/agent-shadow/helpers.zsh \
   '    (( ${#slug} > ${#best} )) || continue' '    [[ -z "$best" ]] || continue' \
   "a session of 'wheres-shadow' is counted as one of 'shadow' (first matching name wins)"
@@ -305,17 +302,17 @@ m list-no-running mac:lifecycle lib/agent-shadow/cmd_doctor.zsh \
 m list-no-ip unit:list lib/agent-shadow/cmd_doctor.zsh \
   '        c_ips[$REPLY_SLUG]="$ips"' '        c_ips[$REPLY_SLUG]=""' \
   "list drops container IP addresses for running workspaces"
+m runs-as-root mac:run lib/agent-shadow/session.zsh \
+  'exec "${AGENT_SHADOW_AS_AGENT:-/usr/local/bin/as-agent}" "$@"' 'exec "$@"' \
+  "sessions run as root instead of the non-root 'agent' user"
 # Last on purpose: these change an image file, so the test image is rebuilt for each (and once more
 # by the next normal run). Only the image's awk (mawk) buffers pipes; macOS's awk can't show it.
 m traffic-awk-buffered mac:traffic lib/agent-shadow/image/traffic-monitor.sh \
   'awk -W version </dev/null 2>/dev/null | grep mawk >/dev/null && AWK="awk -W interactive"' 'true' \
   "connections of a short session are never recorded (mawk buffers the pipe)"
-m prompt-missing mac:run lib/agent-shadow/image/profile.sh \
+m prompt-missing mac:env lib/agent-shadow/image/profile.sh \
   "    *i*) PS1=" "    *i*) _PS1=" \
   "interactive shells get Ubuntu's plain prompt instead of the agent-shadow one"
-m runs-as-root mac:run,lifecycle lib/agent-shadow/session.zsh \
-  'exec "${AGENT_SHADOW_AS_AGENT:-/usr/local/bin/as-agent}" "$@"' 'exec "$@"' \
-  "sessions run as root instead of the non-root 'agent' user"
 
 
 # ---------------------------------------------------------------------------
@@ -336,6 +333,8 @@ done
 T="${$(mktemp -d "${TMPDIR:-/tmp}/agent-shadow-mutants.XXXXXX"):A}"
 LOGS="${REPO_ROOT}/tests/tmp/mutants-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$LOGS"
+# Keep the 5 newest log folders (this run's included); nothing else in tests/tmp is touched
+(( CHECK )) || rm -rf -- "${REPO_ROOT}"/tests/tmp/mutants-<->-<->(N/om[6,-1])
 trap 'rm -rf "$T"' EXIT
 
 # Copy of the working tree (uncommitted changes included), without .git and old logs
@@ -353,7 +352,7 @@ run_suite() {
   if [[ "$suite" == unit:* ]]; then
     AGENT_SHADOW_FAIL_FAST="$fast" zsh "${dir}/tests/unit_test.zsh" --only "${suite#unit:}" > "$log" 2>&1
   else
-    AGENT_SHADOW_FAIL_FAST="$fast" zsh "${dir}/tests/mac_e2e_test.zsh" --only "${suite#mac:}" > "$log" 2>&1
+    AGENT_SHADOW_FAIL_FAST="$fast" zsh "${dir}/tests/mac_e2e_test.zsh" --only "${${suite#mac:}#setup,}" > "$log" 2>&1
   fi
 }
 wanted() {   # wanted <name> <suite>
@@ -367,14 +366,15 @@ for e in "${M[@]}"; do f=("${(@ps:\x1f:)e}"); wanted "${f[1]}" "${f[2]}" && todo
 (( ${#todo} )) || { print "No mutants selected."; exit 2; }
 
 # Every mutant names sections its suite has: a misspelt or renamed section would otherwise
-# make the suite refuse to start, which looks exactly like a KILLED mutant.
+# make the suite refuse to start (reported as ERROR, but only after a baseline).
 local -a unit_known=(${(f)"$(zsh "${BASE}/tests/unit_test.zsh" --list)"})
-local -a mac_known=(${(f)"$(zsh "${BASE}/tests/e2e_test.zsh" --list)"})
+local -a mac_known=(setup ${(f)"$(zsh "${BASE}/tests/e2e_test.zsh" --list)"})
 local -a wrong=()
 for e in "${todo[@]}"; do
   f=("${(@ps:\x1f:)e}")
   case "${f[2]}" in
     unit:?*) for s in ${(s:,:)${f[2]#unit:}}; do (( ${unit_known[(Ie)$s]} )) || wrong+=("${f[1]}: no unit section '${s}'"); done ;;
+    mac:setup) wrong+=("${f[1]}: 'setup' needs a section after it (mac:setup,<section>)") ;;
     mac:?*)  for s in ${(s:,:)${f[2]#mac:}};  do (( ${mac_known[(Ie)$s]} ))  || wrong+=("${f[1]}: no Mac section '${s}'"); done ;;
     *) wrong+=("${f[1]}: suite '${f[2]}' names no sections (unit:<sections> or mac:<sections>)") ;;
   esac
@@ -389,7 +389,7 @@ if (( BASELINE && ! CHECK )); then
   local -a suites=()
   for e in "${todo[@]}"; do f=("${(@ps:\x1f:)e}"); suites+=("${f[2]}"); done
   local -a unit_secs=(${(u)${(s:,:)${(j:,:)${${(M)suites:#unit:*}#unit:}}}})
-  local -a mac_secs=(${(u)${(s:,:)${(j:,:)${${(M)suites:#mac:*}#mac:}}}})
+  local -a mac_secs=(${${(u)${(s:,:)${(j:,:)${${(M)suites:#mac:*}#mac:}}}}:#setup})
   print -P "%B── baseline: unmodified copy ──%b"
   if (( ${#unit_secs} )); then
     t0=$EPOCHREALTIME
@@ -421,6 +421,17 @@ run_one() {
   fi
   mv "${T}/res/${i}.tmp" "${T}/res/${i}"   # whole result or none
 }
+# caught_by <log> <suite> : the first failing check, if it belongs to the mutant's own sections;
+# prints nothing for a run without one, or one that failed in the suite's setup or safety checks
+caught_by() {
+  local own_setup=0; [[ "$2" == mac:setup,* ]] && own_setup=1
+  sed 's/\x1b\[[0-9;]*m//g' "$1" | awk -v own_setup="$own_setup" '
+    /^── .* ──$/ || /^\[.*\]$/ { heading = $0 }
+    /✗ (\[FAIL\]|FAIL) / {
+      if (heading == "[Safety]" || (heading == "── setup ──" && !own_setup)) exit
+      sub(/^ *✗ (\[FAIL\]|FAIL) */, ""); print "\"" $0 "\""; exit
+    }'
+}
 # report <index> <entry> : print one mutant's result (in list order) and count it
 report() {
   local i="$1"; local -a f=("${(@ps:\x1f:)2}")
@@ -436,11 +447,13 @@ report() {
       if (( rc == 0 )); then
         survived=$(( survived + 1 )); bad+=("${name}: SURVIVED — ${why}")
         print -P "%F{red}  ✗ SURVIVED%f ${name}  (${why}) — no test noticed; ${took}; log: ${log}"
-      else
+      elif caught="$(caught_by "$log" "${f[2]}")"; [[ -n "$caught" ]]; then
         killed=$(( killed + 1 ))
-        caught="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '✗ (\[FAIL\]|FAIL)' | head -1 | sed -E 's/^ *✗ (\[FAIL\]|FAIL) */"/; s/$/"/')"
         print -P "%F{green}  ✓ KILLED%f   ${name}  (${why})  %F{8}${took}%f"
-        print -r -- "               caught by: ${caught:-the suite exited non-zero}"
+        print -r -- "               caught by: ${caught}"
+      else
+        errors=$(( errors + 1 )); bad+=("${name}: ERROR — the run failed (exit ${rc}) without a failing check in ${f[2]}; log: ${log}")
+        print -P "%F{red}  ! ERROR%f    ${name}  (exit ${rc}, no failing check in ${f[2]}: proves nothing); ${took}; log: ${log}"
       fi ;;
   esac
 }
@@ -448,7 +461,7 @@ report() {
 [[ -n "${JOBS:-}" ]] || JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || print 1)"
 [[ "$JOBS" == <1-> ]] || JOBS=1
 print -P "\n%B── mutants ──%b%F{8}  (unit: ${JOBS} at a time; Mac: one at a time)%f"
-killed=0 survived=0 stale=0
+killed=0 survived=0 stale=0 errors=0
 local -a bad=() running=()
 local -i next=1 i
 mkdir -p "${T}/res"
@@ -476,7 +489,7 @@ if (( CHECK )); then
   print -P "\n%B  Mutants: $(( ${#todo} - stale )) apply, ${stale} stale%b"
   rm -rf "$LOGS"
 else
-  print -P "\n%B  Mutants: ${killed} killed, ${survived} survived, ${stale} stale in $(elapsed $T_START)%b  (logs: ${LOGS})"
+  print -P "\n%B  Mutants: ${killed} killed, ${survived} survived, ${errors} errors, ${stale} stale in $(elapsed $T_START)%b  (logs: ${LOGS})"
 fi
 (( ${#bad} )) && print -l "${bad[@]/#/  - }"
-(( survived == 0 && stale == 0 ))
+(( survived == 0 && stale == 0 && errors == 0 ))

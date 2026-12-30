@@ -3,8 +3,7 @@
 #
 # Everything here runs agent-shadow's real code against real files, real git and real
 # hashing. Nothing in this file imitates Apple `container`: behaviour that depends on
-# containers is tested on a Mac by tests/mac_e2e_test.zsh. Only `curl` is replaced, in the
-# release tests, because no tagged release exists to download.
+# containers is tested on the real engines by tests/e2e_test.zsh.
 #
 # tests/mutants.zsh breaks the code on purpose and checks that these tests then fail.
 #
@@ -22,7 +21,7 @@ LIB="${REPO_ROOT}/lib/agent-shadow"
 
 # Section keys, in the order they run. A section reads only what the setup below defines,
 # never what an earlier section left behind, so any of them can run alone.
-SECTIONS=(install help registry rm integrity git egress traffic image engine list usage mise env vm)
+SECTIONS=(install help registry rm integrity git egress traffic image engine list usage mise env vm vmjoin)
 ONLY=""
 while (( $# )); do
   case "$1" in
@@ -44,7 +43,8 @@ TEST_COUNT=0 PASS_COUNT=0 FAIL_COUNT=0
 
 T="${$(mktemp -d "${TMPDIR:-/tmp}/agent-shadow-unit.XXXXXX"):A}"
 # Stop what the tests started in the background (keeper scripts loop until told), then clean up
-trap 'pkill -P $$ 2>/dev/null; rm -rf "$T"' EXIT
+# (|| true: with nothing to stop, pkill fails, and set -e would end the trap before the rm)
+trap 'pkill -P $$ 2>/dev/null || true; rm -rf "$T"' EXIT
 trap 'exit 130' INT TERM HUP   # zsh skips the EXIT trap when killed by a signal: exit normally instead
 export XDG_CONFIG_HOME="${T}/config"
 mkdir -p "$XDG_CONFIG_HOME"
@@ -366,7 +366,7 @@ out="$(eg '_egress_render demo 192.168.128.0/24; cat "$EGRESS_DIR/demo/tinyproxy
 assert_contains "proxy config: only the workspace subnet may connect" "Allow 192.168.128.0/24" "$out"
 assert_contains "proxy config: deny by default" "FilterDefaultDeny Yes" "$out"
 assert_contains "proxy config: CONNECT only to port 443" "ConnectPort 443" "$out"
-out="$(eg 'export AGENT_SHADOW_APPROVE=deny DRY_RUN=1; _egress_render demo 192.168.128.0/24
+out="$(eg 'export AGENT_SHADOW_APPROVE=deny; _egress_render demo 192.168.128.0/24
   l="NOTICE x [1]: Proxying refused on filtered domain \"evil.example\""
   _egress_handle_line demo "$l"; _egress_handle_line demo "$l"; grep -c evil "$EGRESS_DIR/demo/approved" || true')"
 assert_equal "a denied host is asked about once and not approved" $'DENIED evil.example\n0' "$out"
@@ -451,10 +451,10 @@ assert_equal "a VM still listed but closing (exec fails): the record is read fro
 : > "${TV}/calls"; rm -f "${TV}/up" "${TV}/closing"
 assert_equal "no VM: the record is read from the home volume" "FROM-VOLUME" "$(tv '_traffic_read agent-app home-app img')"
 : > "${TV}/calls"; touch "${TV}/up" "${TV}/closing"
-tv '_traffic_clear agent-app home-app img' >/dev/null
+tv '_traffic_clear agent-app home-app img' >/dev/null || true
 assert_contains "--clear on a closing VM empties the record in the home volume" "AGENT_SHADOW_TRAFFIC_CLEAR=1 --volume home-app:/home/agent" "$(<"${TV}/calls")"
 : > "${TV}/calls"; touch "${TV}/up"; rm -f "${TV}/closing"
-tv '_traffic_clear agent-app home-app img' >/dev/null
+tv '_traffic_clear agent-app home-app img' >/dev/null || true
 assert_not_contains "--clear on a running VM clears it there, starting no other container" "run " "$(<"${TV}/calls")"
 rm -rf "$TV"
 fi
@@ -530,44 +530,30 @@ out="$(im '
     return 0
   }
   _image_ensure proxy agent-proxy:latest 1
-')"
+')" || true
 assert_contains "init resets Apple container builder and retries on read-only builder error" "build-retried" "$out"
 
 # init stops the Apple container builder VM when it built an image, and leaves it alone otherwise
-: > "${T}/init-stop.log"
-out="$(XDG_CONFIG_HOME="${T}/init-stop/config" XDG_STATE_HOME="${T}/init-stop/state" zsh -c '
-  set -euo pipefail
-  source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
-  _ensure_container_system() { true; }
-  _image_exists() { return 1; }
-  _eng() { print -r -- "$*" >> "'"${T}/init-stop.log"'"; }
-  cmd_init
-' x "$LIB" 2>&1)"
-assert_contains "init stops Apple builder VM after building images" "builder stop" "$(<"${T}/init-stop.log")"
+init_run() {   # init_run <engine> <images exist: 0|1> : cmd_init with a fake engine; its calls go to init.log
+  : > "${T}/init.log"
+  AGENT_SHADOW_ENGINE="$1" HAVE="$2" LOG="${T}/init.log" XDG_CONFIG_HOME="${T}/init/config" XDG_STATE_HOME="${T}/init/state" zsh -c '
+    set -euo pipefail
+    source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
+    _ensure_container_system() { true; }
+    _image_exists() { (( HAVE )); }
+    _image_is_current() { return 0; }
+    _eng() { print -r -- "$*" >> "$LOG"; }
+    cmd_init' x "$LIB" 2>&1
+}
+out="$(init_run container 0)" || true
+assert_contains "init stops Apple builder VM after building images" "builder stop" "$(<"${T}/init.log")"
 assert_contains "…and tells the user" "Builder VM stopped" "$out"
-
-: > "${T}/init-skip.log"
-out="$(XDG_CONFIG_HOME="${T}/init-skip/config" XDG_STATE_HOME="${T}/init-skip/state" zsh -c '
-  set -euo pipefail
-  source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
-  _ensure_container_system() { true; }
-  _image_exists() { return 0; }
-  _image_is_current() { return 0; }
-  _eng() { print -r -- "$*" >> "'"${T}/init-skip.log"'"; }
-  cmd_init
-' x "$LIB" 2>&1)"
-assert_not_contains "init does not stop builder VM when images were already built" "builder stop" "$(<"${T}/init-skip.log")"
-
-: > "${T}/init-doc.log"
-out="$(AGENT_SHADOW_ENGINE=docker XDG_CONFIG_HOME="${T}/init-doc/config" XDG_STATE_HOME="${T}/init-doc/state" zsh -c '
-  set -euo pipefail
-  source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
-  _ensure_container_system() { true; }
-  _image_exists() { return 1; }
-  _eng() { print -r -- "$*" >> "'"${T}/init-doc.log"'"; }
-  cmd_init
-' x "$LIB" 2>&1)"
-assert_not_contains "init does not run builder stop on Linux engines" "builder stop" "$(<"${T}/init-doc.log")"
+out="$(init_run container 1)" && rc=0 || rc=$?
+assert_equal "init succeeds when images were already built" "0" "$rc"
+assert_not_contains "…without stopping the builder VM" "builder stop" "$(<"${T}/init.log")"
+out="$(init_run docker 0)" || true
+assert_contains "init builds the images on Linux engines" "build --tag" "$(<"${T}/init.log")"
+assert_not_contains "…without a builder to stop" "builder stop" "$(<"${T}/init.log")"
 fi
 
 if section engine "Container engine abstraction (Linux podman & docker)"; then
@@ -625,7 +611,7 @@ out="$(ls_run '
 ')"
 assert_contains "list shows uptime and proxy status for isolated workspace" "up 3h (+proxy)" "$out"
 assert_contains "list infers isolated network when proxy runs on Apple container" "shadow-nevic-net" "$out"
-assert_contains "list shows container IP and resources" "192.168.64.37" "$out"
+assert_contains "list shows the container IP" "192.168.64.37" "$out"
 assert_contains "list shows resources" "4c / 4G" "$out"
 assert_contains "list shortens HOME prefix in PATH" "~/projects/long" "$out"
 assert_not_contains "list omits PORTS column when no ports are published" "PORTS" "$out"
@@ -811,7 +797,7 @@ fi
 if section env "Session environment (--env)"; then
 # ---------------------------------------------------------------------------
 out="$(HOSTSET=fromhost zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; source "$1/session.zsh"
-  unset NOT_ON_HOST 2>/dev/null || true; _session_reset; S_ENV=(A=1 HOSTSET NOT_ON_HOST); _session_env_args; print -r -- "${reply[*]}"' x "$LIB" 2>&1)"
+  unset NOT_ON_HOST 2>/dev/null || true; _session_reset; S_ENV=(A=1 HOSTSET NOT_ON_HOST); _session_env_args; print -r -- "${reply[*]}"' x "$LIB" 2>&1)" || true
 assert_equal "--env KEY=VAL and --env KEY (set on the host) arrive; --env KEY unset on the host is left out, no error" \
   "--env A=1 --env HOSTSET=fromhost" "$out"
 fi
@@ -823,85 +809,129 @@ if section vm "Project VM sessions (the keeper and session scripts, run as real 
 vm_script() { zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; print -r -- "${(P)2}"' x "$LIB" "$1"; }
 KEEPER_SH="$(vm_script VM_KEEPER_SH)" SESSION_SH="$(vm_script VM_SESSION_SH)" JOIN_SH="$(vm_script VM_JOIN_SH)"
 alive() { kill -0 "$1" 2>/dev/null && print alive || print gone; }
-vm_dir() { export AGENT_SHADOW_RUNDIR="${T}/vm-$1/run"; }
+# ended <pid> : waits up to 8 s for the VM's keeper to end (it looks once a second): gone or alive.
+# Only for "it ends": a check that the VM stays must wait its full time before asking `alive`.
+ended() { local i; for (( i = 0; i < 80; i++ )); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done; alive "$1"; }
 export AGENT_SHADOW_STARTUP=2 AGENT_SHADOW_AS_AGENT=env
 
-vm_dir a; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 2; exit 7' & sp=$!
-sleep 1
-assert_equal "the VM runs while a session runs" "alive" "$(alive $kp)"
-rc=0; wait $sp || rc=$?
-assert_equal "the session's exit code is kept" "7" "$rc"
-sleep 2.5
-assert_equal "the VM ends after its last session" "gone" "$(alive $kp)"
-out="$(sh -c "$SESSION_SH" s "" echo SHOULD-NOT-RUN 2>&1 || true)"
-assert_contains "a session that finds the VM closing says to run again" "was just closing. Run the command again." "$out"
-assert_not_contains "…and doesn't start its program" "SHOULD-NOT-RUN" "$out"
+vm_last_session() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 2; exit 7' & sp=$!
+  sleep 1
+  assert_equal "the VM runs while a session runs" "alive" "$(alive $kp)"
+  rc=0; wait $sp || rc=$?
+  assert_equal "the session's exit code is kept" "7" "$rc"
+  assert_equal "the VM ends after its last session" "gone" "$(ended $kp)"
+  out="$(sh -c "$SESSION_SH" s "" echo SHOULD-NOT-RUN 2>&1 || true)"
+  assert_contains "a session that finds the VM closing says to run again" "was just closing. Run the command again." "$out"
+  assert_not_contains "…and doesn't start its program" "SHOULD-NOT-RUN" "$out"
+}
 
-vm_dir b; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp1=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 4' & sp2=$!
-wait $sp1; sleep 2
-assert_equal "ending one session leaves the VM to the others (claude exits, bash goes on)" "alive" "$(alive $kp)"
-wait $sp2; sleep 2.5
-assert_equal "…and the VM ends with the last of them" "gone" "$(alive $kp)"
+vm_two_sessions() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp1=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 4' & sp2=$!
+  wait $sp1; sleep 2
+  assert_equal "ending one session leaves the VM to the others (claude exits, bash goes on)" "alive" "$(alive $kp)"
+  wait $sp2
+  assert_equal "…and the VM ends with the last of them" "gone" "$(ended $kp)"
+}
 
-vm_dir c; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c '(sleep 6) >/dev/null 2>&1 & exit 0'
-sleep 3
-assert_equal "only the program counts: a process it left behind doesn't keep the VM (servers: use start)" "gone" "$(alive $kp)"
+vm_left_behind() {   # the process left behind outlives the 8 s `ended` waits
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c '(sleep 12) >/dev/null 2>&1 & exit 0'
+  assert_equal "only the program counts: a process it left behind doesn't keep the VM (servers: use start)" "gone" "$(ended $kp)"
+}
 
-vm_dir d; sh -c "$KEEPER_SH" k keep & kp=$!
-sleep 4
-assert_equal "a VM from 'start' stays without sessions" "alive" "$(alive $kp)"
-kill $kp; sleep 1.5
-assert_equal "…until it is stopped" "gone" "$(alive $kp)"
+vm_start_keeps() {
+  sh -c "$KEEPER_SH" k keep & kp=$!
+  sleep 4
+  assert_equal "a VM from 'start' stays without sessions" "alive" "$(alive $kp)"
+  kill $kp
+  assert_equal "…until it is stopped" "gone" "$(ended $kp)"
+}
 
-vm_dir e; sh -c "$KEEPER_SH" k & kp=$!
-sleep 1; : > "${AGENT_SHADOW_RUNDIR}/keep"; sleep 3.5
-assert_equal "'start' on a VM that 'run' started keeps it" "alive" "$(alive $kp)"
-kill $kp 2>/dev/null; wait $kp 2>/dev/null || true
+vm_start_after_run() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sleep 1; : > "${AGENT_SHADOW_RUNDIR}/keep"; sleep 3.5
+  assert_equal "'start' on a VM that 'run' started keeps it" "alive" "$(alive $kp)"
+  kill $kp 2>/dev/null; wait $kp 2>/dev/null || true
+}
 
-vm_dir f; sh -c "$KEEPER_SH" k & kp=$!
-sleep 4
-assert_equal "a VM no session reaches ends after the startup window" "gone" "$(alive $kp)"
+vm_no_session() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  assert_equal "a VM no session reaches ends after the startup window" "gone" "$(ended $kp)"
+}
 
 # Joining: the claim written by the join holds the VM open until the session starts
-vm_dir g; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
-sleep 0.5; sh -c "$JOIN_SH" j c1; rc=$?
-assert_equal "joining a running VM succeeds" "0" "$rc"
-wait $sp; sleep 3
-assert_equal "a joined VM doesn't close before the joining session starts (its last session ended meanwhile)" "alive" "$(alive $kp)"
-sh -c "$SESSION_SH" s c1 sh -c 'ls "$AGENT_SHADOW_RUNDIR/sessions"' > "${T}/vm-g.out"
-assert_not_contains "the session takes over the claim (removes it)" "claim-c1" "$(<"${T}/vm-g.out")"
-sleep 2.5
-assert_equal "…and the VM ends with that session" "gone" "$(alive $kp)"
-rc=0; sh -c "$JOIN_SH" j c2 || rc=$?
-assert_equal "joining a VM that is closing is refused (4), so a new one is started" "4" "$rc"
+vm_join() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
+  sleep 0.5; rc=0; sh -c "$JOIN_SH" j c1 || rc=$?
+  assert_equal "joining a running VM succeeds" "0" "$rc"
+  wait $sp; sleep 3
+  assert_equal "a joined VM doesn't close before the joining session starts (its last session ended meanwhile)" "alive" "$(alive $kp)"
+  out="$(sh -c "$SESSION_SH" s c1 sh -c 'ls "$AGENT_SHADOW_RUNDIR/sessions"')"
+  assert_not_contains "the session takes over the claim (removes it)" "claim-c1" "$out"
+  assert_equal "…and the VM ends with that session" "gone" "$(ended $kp)"
+  rc=0; sh -c "$JOIN_SH" j c2 || rc=$?
+  assert_equal "joining a VM that is closing is refused (4), so a new one is started" "4" "$rc"
+}
 
-vm_dir h; sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
-sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/lock"; wait $sp; sleep 2.5
-assert_equal "the VM doesn't close while a join holds the lock" "alive" "$(alive $kp)"
-rmdir "${AGENT_SHADOW_RUNDIR}/lock"; sleep 2
-assert_equal "…and closes after it, with no session left" "gone" "$(alive $kp)"
+vm_join_lock() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" sh -c 'sleep 1' & sp=$!
+  sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/lock"; wait $sp; sleep 2.5
+  assert_equal "the VM doesn't close while a join holds the lock" "alive" "$(alive $kp)"
+  rmdir "${AGENT_SHADOW_RUNDIR}/lock"
+  assert_equal "…and closes after it, with no session left" "gone" "$(ended $kp)"
+}
 
-AGENT_SHADOW_CLAIM_TTL=2 vm_dir i; AGENT_SHADOW_CLAIM_TTL=2 sh -c "$KEEPER_SH" k & kp=$!
-sh -c "$SESSION_SH" s "" true; sh -c "$JOIN_SH" j lost
-sleep 4.5
-assert_equal "a claim whose session never came expires" "gone" "$(alive $kp)"
+vm_lost_claim() {
+  AGENT_SHADOW_CLAIM_TTL=2 sh -c "$KEEPER_SH" k & kp=$!
+  sh -c "$SESSION_SH" s "" true; sh -c "$JOIN_SH" j lost
+  assert_equal "a claim whose session never came expires" "gone" "$(ended $kp)"
+}
 
 # A claim the keeper listed but can't read any more was just taken over by its session, whose own
 # entry the keeper's list may miss: counted as running (e2e saw a joined session killed, exit 137).
 # The race itself can't be timed here; a claim that can't be read (a folder) stands in for it.
-vm_dir j; sh -c "$KEEPER_SH" k & kp=$!
-sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"; : > "${AGENT_SHADOW_RUNDIR}/started"; sleep 3
-assert_equal "a claim that can't be read keeps the VM open (its session has just started)" "alive" "$(alive $kp)"
-rmdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"; sleep 2.5
-assert_equal "…and the VM ends once it is gone" "gone" "$(alive $kp)"
-unset AGENT_SHADOW_RUNDIR AGENT_SHADOW_STARTUP AGENT_SHADOW_AS_AGENT
+vm_taken_claim() {
+  sh -c "$KEEPER_SH" k & kp=$!
+  sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"; : > "${AGENT_SHADOW_RUNDIR}/started"; sleep 3
+  assert_equal "a claim that can't be read keeps the VM open (its session has just started)" "alive" "$(alive $kp)"
+  rmdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"
+  assert_equal "…and the VM ends once it is gone" "gone" "$(ended $kp)"
+}
 
+# The scenarios mostly wait, and each has its own run dir, so they run at the same time: each in a
+# subshell, its output and counts in files, reported here in order. One that stops before its end
+# (a crash, not a failed check) stops the suite, as it would outside a subshell.
+scenarios=(vm_last_session vm_two_sessions vm_left_behind vm_start_keeps vm_start_after_run
+           vm_no_session vm_join vm_join_lock vm_lost_claim vm_taken_claim)
+spids=()
+for v in "${scenarios[@]}"; do
+  mkdir -p "${T}/${v}"
+  ( export AGENT_SHADOW_RUNDIR="${T}/${v}/run"; PASS_COUNT=0 FAIL_COUNT=0
+    "$v"; print "$PASS_COUNT $FAIL_COUNT" > "${T}/${v}/counts" ) > "${T}/${v}/log" 2>&1 &
+  spids+=($!)
+done
+for p in "${spids[@]}"; do wait "$p" || true; done
+for v in "${scenarios[@]}"; do
+  cat "${T}/${v}/log"
+  if [[ ! -s "${T}/${v}/counts" ]]; then
+    grep -F '[FAIL]' "${T}/${v}/log" >/dev/null || print -r -- "  scenario ${v} stopped before its end"
+    exit 1
+  fi
+  read -r p f < "${T}/${v}/counts"
+  PASS_COUNT=$(( PASS_COUNT + p )) FAIL_COUNT=$(( FAIL_COUNT + f )) TEST_COUNT=$(( TEST_COUNT + p + f ))
+done
+unset AGENT_SHADOW_STARTUP AGENT_SHADOW_AS_AGENT
+fi
+
+# ---------------------------------------------------------------------------
+if section vmjoin "Project VM: joining a running one or booting it (host side; no waiting)"; then
+# ---------------------------------------------------------------------------
 out="$(zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; _eng() { print -u2 -r -- "$*"; }
   _vm_create 0 img:1 --name agent-demo; print -u2 -r -- SPLIT; _vm_create 1 img:1 --name agent-demo' x "$LIB" 2>&1)"
 assert_contains "a VM started by run is removed when it ends (--rm)" "run --detach --rm --name agent-demo img:1 /bin/sh -c" "${out%%SPLIT*}"
@@ -960,14 +990,14 @@ vmb() {
     _vm_boot 0 agent-demo img:1 --name agent-demo && print STARTED || print "JOINED ${VM_CLAIM}"' x "$LIB" 2>&1
 }
 vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
-out="$(vmb)"
+out="$(vmb)" || true
 assert_contains "two runs boot the project VM at once: the one that loses joins the other's (no 'name already in use')" \
   "JOINED " "$out"
 assert_not_contains "…without the engine's error" "already in use" "$out"
 assert_equal "a VM left behind is removed without --force (it could be one another run has just started)" \
   "rm agent-demo" "$(grep '^rm ' "${T}/vmj/eng" | sort -u)"
 vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
-out="$(VMB_FAIL=late vmb)"
+out="$(VMB_FAIL=late vmb)" || true
 assert_contains "…also when the other VM is listed only a moment after its name is taken (Docker)" "JOINED " "$out"
 vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
 out="$(VMB_FAIL=real vmb)" || true
