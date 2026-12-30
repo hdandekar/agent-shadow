@@ -3,8 +3,7 @@
 #
 # Everything here runs agent-shadow's real code against real files, real git and real
 # hashing. Nothing in this file imitates Apple `container`: behaviour that depends on
-# containers is tested on a Mac by tests/mac_e2e_test.zsh. Only `curl` is replaced, in the
-# release tests, because no tagged release exists to download.
+# containers is tested on the real engines by tests/e2e_test.zsh.
 #
 # tests/mutants.zsh breaks the code on purpose and checks that these tests then fail.
 #
@@ -366,7 +365,7 @@ out="$(eg '_egress_render demo 192.168.128.0/24; cat "$EGRESS_DIR/demo/tinyproxy
 assert_contains "proxy config: only the workspace subnet may connect" "Allow 192.168.128.0/24" "$out"
 assert_contains "proxy config: deny by default" "FilterDefaultDeny Yes" "$out"
 assert_contains "proxy config: CONNECT only to port 443" "ConnectPort 443" "$out"
-out="$(eg 'export AGENT_SHADOW_APPROVE=deny DRY_RUN=1; _egress_render demo 192.168.128.0/24
+out="$(eg 'export AGENT_SHADOW_APPROVE=deny; _egress_render demo 192.168.128.0/24
   l="NOTICE x [1]: Proxying refused on filtered domain \"evil.example\""
   _egress_handle_line demo "$l"; _egress_handle_line demo "$l"; grep -c evil "$EGRESS_DIR/demo/approved" || true')"
 assert_equal "a denied host is asked about once and not approved" $'DENIED evil.example\n0' "$out"
@@ -451,10 +450,10 @@ assert_equal "a VM still listed but closing (exec fails): the record is read fro
 : > "${TV}/calls"; rm -f "${TV}/up" "${TV}/closing"
 assert_equal "no VM: the record is read from the home volume" "FROM-VOLUME" "$(tv '_traffic_read agent-app home-app img')"
 : > "${TV}/calls"; touch "${TV}/up" "${TV}/closing"
-tv '_traffic_clear agent-app home-app img' >/dev/null
+tv '_traffic_clear agent-app home-app img' >/dev/null || true
 assert_contains "--clear on a closing VM empties the record in the home volume" "AGENT_SHADOW_TRAFFIC_CLEAR=1 --volume home-app:/home/agent" "$(<"${TV}/calls")"
 : > "${TV}/calls"; touch "${TV}/up"; rm -f "${TV}/closing"
-tv '_traffic_clear agent-app home-app img' >/dev/null
+tv '_traffic_clear agent-app home-app img' >/dev/null || true
 assert_not_contains "--clear on a running VM clears it there, starting no other container" "run " "$(<"${TV}/calls")"
 rm -rf "$TV"
 fi
@@ -530,44 +529,30 @@ out="$(im '
     return 0
   }
   _image_ensure proxy agent-proxy:latest 1
-')"
+')" || true
 assert_contains "init resets Apple container builder and retries on read-only builder error" "build-retried" "$out"
 
 # init stops the Apple container builder VM when it built an image, and leaves it alone otherwise
-: > "${T}/init-stop.log"
-out="$(XDG_CONFIG_HOME="${T}/init-stop/config" XDG_STATE_HOME="${T}/init-stop/state" zsh -c '
-  set -euo pipefail
-  source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
-  _ensure_container_system() { true; }
-  _image_exists() { return 1; }
-  _eng() { print -r -- "$*" >> "'"${T}/init-stop.log"'"; }
-  cmd_init
-' x "$LIB" 2>&1)"
-assert_contains "init stops Apple builder VM after building images" "builder stop" "$(<"${T}/init-stop.log")"
+init_run() {   # init_run <engine> <images exist: 0|1> : cmd_init with a fake engine; its calls go to init.log
+  : > "${T}/init.log"
+  AGENT_SHADOW_ENGINE="$1" HAVE="$2" LOG="${T}/init.log" XDG_CONFIG_HOME="${T}/init/config" XDG_STATE_HOME="${T}/init/state" zsh -c '
+    set -euo pipefail
+    source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
+    _ensure_container_system() { true; }
+    _image_exists() { (( HAVE )); }
+    _image_is_current() { return 0; }
+    _eng() { print -r -- "$*" >> "$LOG"; }
+    cmd_init' x "$LIB" 2>&1
+}
+out="$(init_run container 0)" || true
+assert_contains "init stops Apple builder VM after building images" "builder stop" "$(<"${T}/init.log")"
 assert_contains "…and tells the user" "Builder VM stopped" "$out"
-
-: > "${T}/init-skip.log"
-out="$(XDG_CONFIG_HOME="${T}/init-skip/config" XDG_STATE_HOME="${T}/init-skip/state" zsh -c '
-  set -euo pipefail
-  source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
-  _ensure_container_system() { true; }
-  _image_exists() { return 0; }
-  _image_is_current() { return 0; }
-  _eng() { print -r -- "$*" >> "'"${T}/init-skip.log"'"; }
-  cmd_init
-' x "$LIB" 2>&1)"
-assert_not_contains "init does not stop builder VM when images were already built" "builder stop" "$(<"${T}/init-skip.log")"
-
-: > "${T}/init-doc.log"
-out="$(AGENT_SHADOW_ENGINE=docker XDG_CONFIG_HOME="${T}/init-doc/config" XDG_STATE_HOME="${T}/init-doc/state" zsh -c '
-  set -euo pipefail
-  source "$1/helpers.zsh"; source "$1/image.zsh"; source "$1/egress.zsh"; source "$1/cmd_init.zsh"
-  _ensure_container_system() { true; }
-  _image_exists() { return 1; }
-  _eng() { print -r -- "$*" >> "'"${T}/init-doc.log"'"; }
-  cmd_init
-' x "$LIB" 2>&1)"
-assert_not_contains "init does not run builder stop on Linux engines" "builder stop" "$(<"${T}/init-doc.log")"
+out="$(init_run container 1)" && rc=0 || rc=$?
+assert_equal "init succeeds when images were already built" "0" "$rc"
+assert_not_contains "…without stopping the builder VM" "builder stop" "$(<"${T}/init.log")"
+out="$(init_run docker 0)" || true
+assert_contains "init builds the images on Linux engines" "build --tag" "$(<"${T}/init.log")"
+assert_not_contains "…without a builder to stop" "builder stop" "$(<"${T}/init.log")"
 fi
 
 if section engine "Container engine abstraction (Linux podman & docker)"; then
@@ -625,7 +610,7 @@ out="$(ls_run '
 ')"
 assert_contains "list shows uptime and proxy status for isolated workspace" "up 3h (+proxy)" "$out"
 assert_contains "list infers isolated network when proxy runs on Apple container" "shadow-nevic-net" "$out"
-assert_contains "list shows container IP and resources" "192.168.64.37" "$out"
+assert_contains "list shows the container IP" "192.168.64.37" "$out"
 assert_contains "list shows resources" "4c / 4G" "$out"
 assert_contains "list shortens HOME prefix in PATH" "~/projects/long" "$out"
 assert_not_contains "list omits PORTS column when no ports are published" "PORTS" "$out"
@@ -811,7 +796,7 @@ fi
 if section env "Session environment (--env)"; then
 # ---------------------------------------------------------------------------
 out="$(HOSTSET=fromhost zsh -c 'set -euo pipefail; source "$1/helpers.zsh"; source "$1/session.zsh"
-  unset NOT_ON_HOST 2>/dev/null || true; _session_reset; S_ENV=(A=1 HOSTSET NOT_ON_HOST); _session_env_args; print -r -- "${reply[*]}"' x "$LIB" 2>&1)"
+  unset NOT_ON_HOST 2>/dev/null || true; _session_reset; S_ENV=(A=1 HOSTSET NOT_ON_HOST); _session_env_args; print -r -- "${reply[*]}"' x "$LIB" 2>&1)" || true
 assert_equal "--env KEY=VAL and --env KEY (set on the host) arrive; --env KEY unset on the host is left out, no error" \
   "--env A=1 --env HOSTSET=fromhost" "$out"
 fi
@@ -960,14 +945,14 @@ vmb() {
     _vm_boot 0 agent-demo img:1 --name agent-demo && print STARTED || print "JOINED ${VM_CLAIM}"' x "$LIB" 2>&1
 }
 vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
-out="$(vmb)"
+out="$(vmb)" || true
 assert_contains "two runs boot the project VM at once: the one that loses joins the other's (no 'name already in use')" \
   "JOINED " "$out"
 assert_not_contains "…without the engine's error" "already in use" "$out"
 assert_equal "a VM left behind is removed without --force (it could be one another run has just started)" \
   "rm agent-demo" "$(grep '^rm ' "${T}/vmj/eng" | sort -u)"
 vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
-out="$(VMB_FAIL=late vmb)"
+out="$(VMB_FAIL=late vmb)" || true
 assert_contains "…also when the other VM is listed only a moment after its name is taken (Docker)" "JOINED " "$out"
 vmj_reset; rm -f "${T}/vmj/listed" "${T}/vmj/all"
 out="$(VMB_FAIL=real vmb)" || true

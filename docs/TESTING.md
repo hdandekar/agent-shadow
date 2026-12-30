@@ -58,7 +58,13 @@ A failure prints the command, its exit code and the last 25 lines of its output.
 `Results: N passed, M failed, K skipped` and the path of a log in `tests/tmp/`.
 A SKIP is expected only for "not reachable on the Mac's network address" when `en0`/`en1` has no address.
 
+Logs are cleaned up by the suites themselves: `tests/tmp/` keeps the 10 newest e2e logs per engine and the
+5 newest `mutants-*` folders. Copy a log elsewhere to keep it.
+
 ## 2. `make mutants-mac`: do these checks really fail?
+
+`make e2e` tests the code; the mutants test the tests. Each one breaks the code on purpose, and the checks
+must notice.
 
 ```zsh
 zsh tests/mutants.zsh --list                       # what each mutant breaks
@@ -73,15 +79,18 @@ touching other tools' containers, …) and runs the `make e2e` sections that sho
 
 - `✓ KILLED`: a check failed, as it should; the line names the check that caught it.
 - `✗ SURVIVED`: the bug went unnoticed, so that check needs work. Paste it.
+- `! ERROR`: the run failed, but not in a check of the mutant's own sections (setup failed, a container
+  of yours was in the way, the suite crashed). It proves nothing: see the log, then run it again.
 - `? STALE`: the code changed and the mutant no longer applies.
 
 The unmodified copy is run first; if that baseline fails, the mutant results mean nothing. Mac mutants
 run one at a time (one engine), each stopping at its first failing check, so a killed mutant's log
 shows only the check that caught it.
 
-**Why it is slow:** every mutant is a separate `make e2e` run of its sections, setup included
-(`init` check, two `register`s, `tools use -g node@24`), and every `run` boots a fresh VM. With 28 Mac
-mutants plus the baseline, expect roughly 40–70 minutes (not measured). Use `--only` to check a few.
+**How long it takes:** every mutant is a separate `make e2e` run of its sections, and most of its time is
+the VMs booted before the check that catches it; setup and cleanup take only about 2 s. Each section prints
+its time, so the logs show where it goes. Right after a passing `make e2e` of the same code, the baseline
+only repeats it: `zsh tests/mutants.zsh --mac --no-baseline` skips it. Use `--only` to check a few mutants.
 The last two mutants (`traffic-awk-buffered`, `prompt-missing`) change an image script, so the test image is
 rebuilt for each, and once more by your next `make e2e`: a few extra minutes each.
 
