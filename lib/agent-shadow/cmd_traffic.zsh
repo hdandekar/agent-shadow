@@ -12,6 +12,35 @@ _traffic_dest() {
   if [[ -n "$gw" && "${1%:*}" == "$gw" ]]; then print -r -- "$1  (${label})"; else print -r -- "$1"; fi
 }
 
+# A workspace VM whose last session just ended is still listed as running for a few seconds while
+# it shuts down, and `exec` into it fails. The record is in the home volume either way, so when the
+# VM can't be reached, wait until it is gone (Apple container attaches the volume to one VM at a
+# time) and use the volume. Never report "nothing recorded" because the VM was closing.
+TRAFFIC_CLOSE_WAIT=20
+
+# _traffic_read <vm> <home volume> <image> : the record (empty if there is none)
+_traffic_read() {
+  local vm="$1" vol="$2" tag="$3" out
+  if _vm_running "$vm"; then
+    # the command succeeds even when there is no record yet: only a VM that can't be reached fails
+    out="$(_eng exec "$vm" /bin/sh -c 'cat /home/agent/.traffic.log 2>/dev/null; exit 0' 2>/dev/null)" && { print -r -- "$out"; return 0; }
+    _vm_wait_gone "$vm" "$TRAFFIC_CLOSE_WAIT" || true
+  fi
+  _eng_session_args
+  _eng run --rm --env AGENT_SHADOW_NO_TRAFFIC=1 "${reply[@]}" --volume "${vol}:/home/agent" "$tag" cat /home/agent/.traffic.log 2>/dev/null || true
+}
+
+# _traffic_clear <vm> <home volume> <image> : empty the record (append-only otherwise)
+_traffic_clear() {
+  local vm="$1" vol="$2" tag="$3"
+  local clear_cmd="chattr -a /home/agent/.traffic.log 2>/dev/null || true; truncate -s 0 /home/agent/.traffic.log 2>/dev/null || true; chattr +a /home/agent/.traffic.log 2>/dev/null || true"
+  if _vm_running "$vm"; then
+    _eng exec "$vm" /bin/sh -c "$clear_cmd" >/dev/null 2>&1 && return 0
+    _vm_wait_gone "$vm" "$TRAFFIC_CLOSE_WAIT" || true
+  fi
+  _eng run --rm --env AGENT_SHADOW_TRAFFIC_CLEAR=1 --volume "${vol}:/home/agent" "$tag" true 2>/dev/null || true
+}
+
 cmd_traffic() {
   local target=""
   local show_all=0
@@ -46,26 +75,17 @@ cmd_traffic() {
 
   _heading "agent-shadow traffic (${slug})"
 
-  # Check if container is running
-  local is_running=""
-  is_running="$(_container_names | grep -E "^${cname}$" || true)"
-
   # Clear log mode
   if (( clear_mode )); then
     _info "Clearing network traffic log for '${slug}'…"
-    local clear_cmd="chattr -a /home/agent/.traffic.log 2>/dev/null || true; truncate -s 0 /home/agent/.traffic.log 2>/dev/null || true; chattr +a /home/agent/.traffic.log 2>/dev/null || true"
-    if [[ -n "$is_running" ]]; then
-      _eng exec "$cname" /bin/sh -c "$clear_cmd" 2>/dev/null || true
-    else
-      _eng run --rm --env AGENT_SHADOW_TRAFFIC_CLEAR=1 --volume "${vol_home}:/home/agent" "$tag" true 2>/dev/null || true
-    fi
+    _traffic_clear "$cname" "$vol_home" "$tag"
     _ok "Traffic log cleared for '${slug}'."
     return 0
   fi
 
   # Follow / Live stream mode
   if (( follow_mode )); then
-    if [[ -z "$is_running" ]]; then
+    if ! _vm_running "$cname"; then
       _die "Container '${cname}' is not currently running.\n  Start it first with 'agent-shadow start' or run an agent."
     fi
     if (( show_all )); then
@@ -91,12 +111,7 @@ cmd_traffic() {
 
   # Audit / Display mode
   local log_content=""
-  if [[ -n "$is_running" ]]; then
-    log_content="$(_eng exec "$cname" cat /home/agent/.traffic.log 2>/dev/null || true)"
-  else
-    _eng_session_args
-    log_content="$(_eng run --rm --env AGENT_SHADOW_NO_TRAFFIC=1 "${reply[@]}" --volume "${vol_home}:/home/agent" "$tag" cat /home/agent/.traffic.log 2>/dev/null || true)"
-  fi
+  log_content="$(_traffic_read "$cname" "$vol_home" "$tag")"
 
   if [[ -z "$log_content" ]]; then
     _ok "No external network calls recorded for '${slug}'."

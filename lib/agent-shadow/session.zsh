@@ -138,12 +138,15 @@ while :; do
   mkdir "$d/lock" 2>/dev/null || continue  # a session is joining right now: look again next second
   busy=0 now=$(date +%s)
   for f in "$d"/sessions/*; do
-    [ -e "$f" ] || continue
     case "${f##*/}" in
       claim-*)                               # joined, its program not started yet
-        c=0; read -r c < "$f" 2>/dev/null
+        # A claim listed above but unreadable now was just taken over: its session writes its own
+        # entry, then removes the claim, without the lock. That entry may be missing from the list
+        # made above, so the session is counted here, or the VM would close under it.
+        c=0; read -r c 2>/dev/null < "$f" || { busy=1; continue; }
         if [ $((now - ${c:-0})) -lt "${AGENT_SHADOW_CLAIM_TTL:-60}" ]; then busy=1; else rm -f "$f"; fi ;;
       *)
+        [ -e "$f" ] || continue              # no sessions/* at all
         if [ -d "/proc/${f##*/}" ] || kill -0 "${f##*/}" 2>/dev/null; then busy=1; else rm -f "$f"; fi ;;
     esac
   done

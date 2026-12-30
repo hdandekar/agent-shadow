@@ -127,6 +127,9 @@ cmd_unregister() {
     _ensure_container_system
   fi
 
+  # _unregister_listed <name> : the container still exists (running or not)
+  _unregister_listed() { _container_names -a | grep -xF -- "$1" >/dev/null; }
+
   # Own containers for this workspace (agents first, proxy last)
   local -a agents=() proxies=() leftovers=()
   local c
@@ -141,7 +144,11 @@ cmd_unregister() {
     local -a failed=() existing=()
     for c in "${leftovers[@]}"; do
       _eng_stop "$c"
-      _eng_rm_reported container "$c" _eng rm -f "$c" || failed+=("$c")
+      # A session VM removes itself once stopped (or was already closing): gone is removed, and
+      # only a container still listed after a failed rm is a failure.
+      if ! _unregister_listed "$c"; then _ok "Removed container ${c}"; continue; fi
+      _eng_rm_reported container "$c" _eng rm -f "$c" && continue
+      if _unregister_listed "$c"; then failed+=("$c"); else _ok "Container ${c} is gone (it removed itself)"; fi
     done
     existing=(${(f)"$(_volume_names)"})
     if (( ${existing[(Ie)home-${slug}]} )); then

@@ -72,6 +72,9 @@ m vm-joins-closing unit:vm lib/agent-shadow/session.zsh \
 m vm-claim-ignored unit:vm lib/agent-shadow/session.zsh \
   'if [ $((now - ${c:-0})) -lt "${AGENT_SHADOW_CLAIM_TTL:-60}" ]; then busy=1; else rm -f "$f"; fi' 'rm -f "$f"' \
   "a VM closes between run's join and its exec (failed to start process / container is stopped)"
+m vm-taken-claim-closes unit:vm lib/agent-shadow/session.zsh \
+  '        c=0; read -r c 2>/dev/null < "$f" || { busy=1; continue; }' '        c=0; read -r c 2>/dev/null < "$f"' \
+  "the VM closes as a joined session starts (its claim gone, its entry not yet listed): exit 137"
 m vm-join-unlocked unit:vm lib/agent-shadow/session.zsh \
   '  mkdir "$d/lock" 2>/dev/null || continue' '  mkdir -p "$d/lock"' \
   "the VM closes while a run is joining it"
@@ -146,6 +149,9 @@ m register-loses-distro unit:image lib/agent-shadow/cmd_register.zsh \
 m unregister-purge-drops-shared-net unit:registry lib/agent-shadow/cmd_register.zsh \
   '    if [[ "$reg_net" == "shadow-${slug}-net" ]]; then' '    if [[ -n "$reg_net" ]]; then' \
   "unregister --purge removes shared shadow-net instead of only isolated networks"
+m unregister-purge-gone-vm-fails unit:registry lib/agent-shadow/cmd_register.zsh \
+  '      if ! _unregister_listed "$c"; then _ok "Removed container ${c}"; continue; fi' '      true' \
+  "unregister --purge fails when a session VM removed itself on stop (rm then finds nothing)"
 m unregister-purge-keeps-failed-entry unit:registry lib/agent-shadow/cmd_register.zsh \
   '    if (( ${#failed} )); then' '    if false; then' \
   "unregister --purge deletes the registry entry even when volume removal failed"
@@ -251,6 +257,14 @@ m publish-all-interfaces mac:lifecycle lib/agent-shadow/session.zsh \
 m attach-drops-env mac:run,lifecycle lib/agent-shadow/cmd_run.zsh \
   '  exec_args+=("${env_args[@]}" "${egress_env[@]}")' '  exec_args+=("${egress_env[@]}")' \
   "--env/--env-file never reach the session (they only go to the exec, not into the shared VM)"
+m traffic-closing-vm-reads-nothing unit:traffic lib/agent-shadow/cmd_traffic.zsh \
+  $'    out="$(_eng exec "$vm" /bin/sh -c \'cat /home/agent/.traffic.log 2>/dev/null; exit 0\' 2>/dev/null)" && { print -r -- "$out"; return 0; }' \
+  $'    out="$(_eng exec "$vm" /bin/sh -c \'cat /home/agent/.traffic.log 2>/dev/null; exit 0\' 2>/dev/null)"; print -r -- "$out"; return 0' \
+  "traffic reports nothing recorded when the VM is closing (exec fails) instead of reading the home volume"
+m traffic-closing-vm-clear-skipped unit:traffic lib/agent-shadow/cmd_traffic.zsh \
+  '    _eng exec "$vm" /bin/sh -c "$clear_cmd" >/dev/null 2>&1 && return 0' \
+  '    _eng exec "$vm" /bin/sh -c "$clear_cmd" >/dev/null 2>&1; return 0' \
+  "traffic --clear says cleared when the VM is closing but clears nothing"
 m traffic-own-matcher mac:traffic lib/agent-shadow/cmd_traffic.zsh \
   '_traffic_known() { _allowlist_match "$1" "${eres[@]}"; }' \
   '_traffic_known() { local p; for p in "${DEFAULT_ALLOWLIST[@]}" ${(f)"$(_egress_read_list "$ALLOWLIST_FILE")"}; do [[ "${1%:*}" == $~p ]] && return 0; done; return 1; }' \
