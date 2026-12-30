@@ -85,6 +85,9 @@ fail() {
   print -r -- "       ----- output (last 25 lines) -----"
   print -r -- "${OUT}" | tail -n 25 | sed 's/^/       /'
   print -r -- "       ----------------------------------"
+  # AGENT_SHADOW_FAIL_FAST=1 (set by tests/mutants.zsh): one failure has caught the mutant; the exit
+  # trap still removes everything the run created
+  [[ -z "${AGENT_SHADOW_FAIL_FAST:-}" ]] || exit 1
 }
 check()      { if eval "$2"; then pass "$1"; else fail "$1" "condition: $2"; fi; }
 # wait_for <what> <condition> <seconds> : poll until the condition holds (the check after it reports)
@@ -99,6 +102,9 @@ CWD="$PWD"
 as() {
   LAST="(cd ${CWD:t} && agent-shadow $*)"
   RC=0; OUT="$(cd "$CWD" && "$BIN" "$@" 2>&1 </dev/null)" || RC=$?
+  # run prints the command it executes ("[agent-shadow] Executing: … || echo GONE"). Drop that line,
+  # or a check for text the program should print matches the echoed command and always passes.
+  OUT="$(print -r -- "$OUT" | grep -v '\[agent-shadow\].*Executing: ' || true)"
 }
 # sh_ <cmd…> : run a host command, capture OUT and RC
 sh_() { LAST="$*"; RC=0; OUT="$("$@" 2>&1)" || RC=$?; }
@@ -291,6 +297,9 @@ sec_run() {
   expect_in "…from the project's /home/agent volume, not the shared store" "/home/agent/.local/share/mise/installs/jq"
   rm -f "${W1}/mise.toml"
   as run bash -c "echo TOKEN-${PFX} > /home/agent/.e2e-token"
+  # the next run must start a new VM: joining the one still closing would find the token in that
+  # VM's own filesystem, with or without the home volume
+  wait_for "the project VM to end before the next session" '! exists_container "agent-${S1}"' 20
   as run bash -c 'cat /home/agent/.e2e-token'
   expect_in "/home/agent survives between sessions (per-workspace volume)" "TOKEN-${PFX}"
   export E2E_HOSTVAR=fromhost
@@ -468,6 +477,12 @@ sec_wash() {
   CWD="$W1"
   print keep > "${W1}/e2e-keep.txt"
   as run bash -c "echo WASH-${PFX} > /home/agent/.e2e-wash"
+  # Let each VM end on its own: one stopped while closing may never write the file to the volume,
+  # and "gone after wash" would then pass without wash doing anything
+  wait_for "the project VM to end after the write" '! exists_container "agent-${S1}"' 20
+  as run bash -c 'cat /home/agent/.e2e-wash 2>/dev/null || echo GONE'
+  expect_in "the state written before wash is in /home/agent" "WASH-${PFX}"
+  wait_for "the project VM to end before wash" '! exists_container "agent-${S1}"' 20
   as wash --force; need "wash --force"
   as run bash -c 'cat /home/agent/.e2e-wash 2>/dev/null || echo GONE'
   expect_in "state in /home/agent is gone after wash" "GONE"

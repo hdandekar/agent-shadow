@@ -62,14 +62,17 @@ export AGENT_SHADOW_ENGINE=container
 
 _pass() { TEST_COUNT=$(( TEST_COUNT + 1 )); PASS_COUNT=$(( PASS_COUNT + 1 )); print -P "%F{green}  ✓ [PASS]%f $1"; }
 _fail() { TEST_COUNT=$(( TEST_COUNT + 1 )); FAIL_COUNT=$(( FAIL_COUNT + 1 )); print -P "%F{red}  ✗ [FAIL]%f $1"; }
+# AGENT_SHADOW_FAIL_FAST=1 (set by tests/mutants.zsh): stop at the first failure, after its details.
+# A mutant is caught by one failing test; the rest of the run would not change that.
+_fail_fast() { [[ -z "${AGENT_SHADOW_FAIL_FAST:-}" ]] || exit 1; }
 assert_equal() {
-  if [[ "$2" == "$3" ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Expected: '$2'"; print -r -- "     Actual  : '$3'"; fi
+  if [[ "$2" == "$3" ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Expected: '$2'"; print -r -- "     Actual  : '$3'"; _fail_fast; fi
 }
 assert_contains() {
-  if [[ "$3" == *"$2"* ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Missing : '$2'"; print -r -- "     In      : '${3[1,400]}'"; fi
+  if [[ "$3" == *"$2"* ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Missing : '$2'"; print -r -- "     In      : '${3[1,400]}'"; _fail_fast; fi
 }
 assert_not_contains() {
-  if [[ "$3" != *"$2"* ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Unexpected: '$2'"; fi
+  if [[ "$3" != *"$2"* ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Unexpected: '$2'"; _fail_fast; fi
 }
 # Timing: each section prints how long it took when the next one starts (and at the end)
 zmodload zsh/datetime
