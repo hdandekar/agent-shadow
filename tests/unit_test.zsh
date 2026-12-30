@@ -652,22 +652,61 @@ head -c 3000000 /dev/urandom > "${UC}/apple/containers/osc52test/disk.img"
 head -c 1000000 /dev/urandom > "${UC}/apple/containers/agent-app/disk.img"
 head -c 1000000 /dev/urandom > "${UC}/apple/containers/buildkit/disk.img"
 [[ -f "${UC}/apple/volumes/home-app/volume.img" ]] || head -c 2000000 /dev/urandom > "${UC}/apple/volumes/home-app/volume.img"
-fake_lists='_volume_names() { print -l home-app home-other; }
+# Images: snapshots/<digest> as Apple stores them, and the image list as `image ls --format json` gives it
+# (handed over in _APPLE_IMAGES_JSON, which the code fills from the CLI once). a2 is agent-proxy's
+# snapshot, also tagged as e2e's proxy; b1 is ubuntu, tagged and untagged; g1 has no snapshot here.
+for d in a1:2000000 a2:1000000 b1:1500000 v1:500000; do
+  mkdir -p "${UC}/apple/snapshots/${d%%:*}"; head -c "${d#*:}" /dev/urandom > "${UC}/apple/snapshots/${d%%:*}/snapshot.img"
+done
+img() { print -r -- "{\"configuration\":{\"name\":\"$1\"},\"variants\":[$(printf '{"digest":"sha256:%s"},' "${@:2}" | sed 's/,$//')]}"; }
+imgjson="[$(img agent-base:ubuntu24 a1),$(img agent-proxy:latest a2),$(img shadow-e2e-proxy:latest a2),$(img docker.io/library/ubuntu:24.04 b1 b2),$(img docker.io/library/ubuntu@sha256:9c7f200c07e3aaaa b1),$(img ghcr.io/apple/containerization/vminit:0.54.0 v1),$(img gone:1 g1)]"
+fake_lists='_APPLE_IMAGES_JSON="$IMGJSON"
+  _volume_names() { print -l home-app home-other; }
   _container_names() { print -l agent-app osc52test buildkit; }
-  _image_exists() { return 1; }; _eng_df_totals() { :; }'
-out="$(AGENT_SHADOW_ENGINE=container us "$fake_lists; cmd_usage")"
+  _image_exists() { [[ "$1" == (agent-base:ubuntu24|agent-proxy:latest) ]]; }; _eng_df_totals() { :; }'
+assert_equal "jq is installed (macOS 15+ has it; usage reads Apple's image list with it)" "yes" "$(command -v jq >/dev/null && print yes)"
+out="$(IMGJSON="$imgjson" AGENT_SHADOW_ENGINE=container us "$fake_lists; cmd_usage")"
 others="$(print -r -- "$out" | awk '/Not agent-shadow.s \(/ { on = 1 } on')"
 own="$(print -r -- "$out" | awk '/Not agent-shadow.s \(/ { exit } 1')"
+snap() { us "_human_bytes \$(_dir_bytes \"${UC}/apple/snapshots/$1\")"; }
 assert_contains "usage lists another tool's container under 'Not agent-shadow's', with its size" "osc52test" "$others"
 assert_contains "…and another tool's volume" "home-other" "$others"
-assert_equal "…but none of agent-shadow's own items, and not Apple's builder" "" \
-  "$(print -r -- "$others" | awk '$1 == "home-app" || $1 == "agent-app" || $1 == "buildkit"')"
-own_total="$(us 'print -r -- "$(_human_bytes $(( $(_eng_volume_bytes home-app) + $(_eng_container_bytes agent-app) )))"')"
+row() { us "_usage_row '$1' '$2' \$(_dir_bytes \"${UC}/apple/snapshots/$3\")"; }
+assert_contains "…and other images, each with its own size" "$(row ubuntu:24.04 image b1)" "$others"
+assert_contains "…an untagged image by its digest, marked shared (same snapshot as ubuntu:24.04)" "$(row ubuntu@9c7f200c07e3 'image, shared' b1)" "$others"
+assert_contains "…an image holding agent-shadow's own snapshot, marked shared" "$(row shadow-e2e-proxy:latest 'image, shared' a2)" "$others"
+assert_contains "…and an image whose snapshot is not found with an unknown size" "$(row gone:1 image none)" "$others"
+assert_equal "…but none of agent-shadow's own items, not Apple's builder, not its VM boot image" "" \
+  "$(print -r -- "$others" | awk '$1 == "home-app" || $1 == "agent-app" || $1 == "buildkit" || $1 ~ /^agent-(base|proxy)/ || $1 ~ /vminit/')"
+assert_contains "Apple's VM boot image has its own line, with its size" \
+  "Apple's VM boot image (vminit, starts every container; keep it, not counted above): $(snap v1)." "$out"
+own_total="$(us 'print -r -- "$(_human_bytes $(( $(_eng_volume_bytes home-app) + $(_eng_container_bytes agent-app) + $(_dir_bytes "$AGENT_SHADOW_CONTAINER_DATA/snapshots/a1") + $(_dir_bytes "$AGENT_SHADOW_CONTAINER_DATA/snapshots/a2") )))"')"
 assert_contains "agent-shadow's total counts only its own items" "agent-shadow uses ${own_total}" "$own"
-other_total="$(us 'print -r -- "$(_human_bytes $(( $(_eng_volume_bytes home-other) + $(_eng_container_bytes osc52test) )))"')"
-assert_contains "the others get their own total, and how to remove them" \
-  "Not agent-shadow's: ${other_total}; agent-shadow never removes these ('container rm NAME', 'container volume rm NAME')." "$others"
-rm -rf "${UC}/apple/volumes/home-other" "${UC}/apple/containers"
+other_total="$(us 'print -r -- "$(_human_bytes $(( $(_eng_volume_bytes home-other) + $(_eng_container_bytes osc52test) + $(_dir_bytes "$AGENT_SHADOW_CONTAINER_DATA/snapshots/b1") )))"')"
+assert_contains "the others' total counts a shared image part once, and none agent-shadow already counted; how to remove them" \
+  "Not agent-shadow's: ${other_total} (sizes shown as ? are not included) (an image marked shared holds data already counted: it is counted once); agent-shadow never removes these ('container image rm NAME', 'container rm NAME', 'container volume rm NAME')." "$others"
+assert_equal "podman's localhost/ and Apple's docker.io/library/ names are agent-shadow's image names" "yes yes no" \
+  "$(us 'for n in localhost/agent-base:ubuntu24 docker.io/library/agent-proxy:latest xagent-base:ubuntu24; do _usage_image_is "$n" agent-base:ubuntu24 agent-proxy:latest && print -n "yes " || print -n "no "; done' | sed 's/ $//')"
+assert_equal "docker/podman: every image with its id and size; an untagged one by its id" \
+  "ubuntu:24.04	sha256:b1 77|<none>@c2c2c2c2c2c2	sha256:c2c2c2c2c2c2c2 5" \
+  "$(AGENT_SHADOW_ENGINE=docker us '_eng() { case "$1 $2" in
+       "image ls") printf "ubuntu:24.04|sha256:b1\n<none>:<none>|sha256:c2c2c2c2c2c2c2\n" ;;
+       "image inspect") printf "sha256:b1 77\nsha256:c2c2c2c2c2c2c2 5\n" ;; esac; }
+     _eng_images_all' | paste -sd'|' -)"
+# Docker/Podman: an image's size includes layers shared with other images (both e2e-base and postgres
+# below sit on shared layers), so the others' images part is the engine's total less agent-shadow's
+dfake='_volume_names() { print home-app; }; _container_names() { :; }
+  _image_exists() { [[ "$1" == agent-base:ubuntu24 ]]; }
+  _eng_image_parts() { [[ "$1" == agent-base:ubuntu24 ]] && print "sha256:a1 700"; return 0; }
+  _eng_images_all() { printf "agent-base:ubuntu24\tsha256:a1 700\nshadow-e2e-base:ubuntu24\tsha256:e1 700\npostgres:16-alpine\tsha256:p1 400\n"; }
+  _eng_volume_bytes() { print 10; }; _eng_container_bytes() { :; }'
+out="$(AGENT_SHADOW_ENGINE=docker us "$dfake"'; _eng_df_totals() { printf "images 1500\nvolumes 10\ncontainers 0\n"; }; cmd_usage')"
+assert_contains "docker/podman: the others' images count each layer once (engine total 1500 less agent-shadow's 700)" \
+  "Not agent-shadow's: 800 B (image sizes include layers shared with other images: the total counts each layer once); agent-shadow never removes these" "$out"
+out="$(AGENT_SHADOW_ENGINE=docker us "$dfake"'; _eng_df_totals() { :; }; cmd_usage')"
+assert_contains "docker/podman: without the engine's total the images' part is unknown, not a sum of overlapping sizes" \
+  "Not agent-shadow's: 0 B (sizes shown as ? are not included) (the images' part is unknown: docker gave no total)" "$out"
+rm -rf "${UC}/apple/volumes/home-other" "${UC}/apple/containers" "${UC}/apple/snapshots"
 assert_equal "a part two images share (one snapshot) is counted once in the total" "105" \
   "$(us 'print -l "d1 100" "d1 100" "d2 5" | _usage_sum')"
 head -c 2000000 /dev/urandom > "${UC}/apple/volumes/home-app/volume.img"
