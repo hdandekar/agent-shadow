@@ -312,6 +312,7 @@ rest. Run `brew uninstall` only after that.
 | `Image '…' was built from an older template` | it still works; `agent-shadow init --force` when convenient |
 | `cannot run ssh` on `git push` inside the session | push from the Mac: `agent-shadow git push` |
 | `… is already running, but on a different network` | `agent-shadow stop`, then run again |
+| Sessions suddenly can't reach the network (`Unable to connect`), e.g. right after another container or workspace VM stopped | an Apple `container` bug ([apple/container#2051](https://github.com/apple/container/issues/2051)): when the last container on one network stops, another network can lose its connection. `container system stop && container system start` restores it (this ends running sessions) |
 | anything else | `agent-shadow doctor`; for Apple `container` itself, `container system status` |
 
 ---
@@ -329,7 +330,7 @@ rest. Run `brew uninstall` only after that.
 | `wash [dir] [--force]` | Empty the project's `/home/agent` |
 | `tools [--stop] <mise args…>` | Run mise with write access to the toolchains (`--stop`: stop running sessions first) |
 | `list` | Registered projects and what's running in each (uptime, IP, CPU/memory, ports, network) |
-| `usage` | Disk space of agent-shadow's images, toolchain and home volumes and containers, its total, and the engine's total for everything (on macOS measured in Apple container's data folder; `?` when not found) |
+| `usage` | Disk space of agent-shadow's images, toolchain and home volumes and containers, and its total; the engine's other containers and volumes listed apart with their own total (never counted as agent-shadow's, never removed by it); the engine's total for everything (on macOS measured in Apple container's data folder; `?` when not found) |
 | `traffic [dir] [--all] [--follow] [--clear]` | Recorded DNS lookups and connections |
 | `egress [dir] list \| allow <host> \| revoke <host> \| watch` | Approvals for `--isolated` projects |
 | `git <args…>` | Host git with repository hooks and helpers pinned |
