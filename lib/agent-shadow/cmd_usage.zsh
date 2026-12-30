@@ -117,7 +117,11 @@ cmd_usage() {
 
   print
   local total; total="$(print -rl -- "${parts[@]}" | _usage_sum)"
-  print -r -- "agent-shadow uses $(_human_bytes "$total")$( (( unknown )) && print ' (sizes shown as ? are not included)')"
+  # Docker/Podman report each image's size with the layers it shares with other images, and nothing
+  # per layer: two images of agent-shadow's on one base count that base twice. Said, not guessed away.
+  local own_note=""
+  [[ "$AGENT_ENGINE" != container ]] && (( ${#own_imgs} > 1 )) && own_note=" (${AGENT_ENGINE} image sizes include layers they share, so this can be a little high)"
+  print -r -- "agent-shadow uses $(_human_bytes "$total")$( (( unknown )) && print ' (sizes shown as ? are not included)')${own_note}"
 
   local -A all=()
   local k v
@@ -154,7 +158,7 @@ cmd_usage() {
   if [[ "$AGENT_ENGINE" != container ]] && (( n_imgs )); then
     if [[ "${all[images]:-}" == <-> ]]; then
       oparts+=("images:others $(( all[images] > own_img_bytes ? all[images] - own_img_bytes : 0 ))")
-      layers=" (image sizes include layers shared with other images: the total counts each layer once)"
+      layers=" (images: ${AGENT_ENGINE}'s images total less agent-shadow's image sizes, so this can be a little low)"
     else
       other_unknown=1 layers=" (the images' part is unknown: ${AGENT_ENGINE} gave no total)"
     fi

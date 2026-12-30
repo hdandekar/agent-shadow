@@ -682,6 +682,7 @@ assert_contains "Apple's VM boot image has its own line, with its size" \
   "Apple's VM boot image (vminit, starts every container; keep it, not counted above): $(snap v1)." "$out"
 own_total="$(us 'print -r -- "$(_human_bytes $(( $(_eng_volume_bytes home-app) + $(_eng_container_bytes agent-app) + $(_dir_bytes "$AGENT_SHADOW_CONTAINER_DATA/snapshots/a1") + $(_dir_bytes "$AGENT_SHADOW_CONTAINER_DATA/snapshots/a2") )))"')"
 assert_contains "agent-shadow's total counts only its own items" "agent-shadow uses ${own_total}" "$own"
+assert_not_contains "…and on Apple needs no shared-layer note (each snapshot is counted once)" "can be a little high" "$own"
 other_total="$(us 'print -r -- "$(_human_bytes $(( $(_eng_volume_bytes home-other) + $(_eng_container_bytes osc52test) + $(_dir_bytes "$AGENT_SHADOW_CONTAINER_DATA/snapshots/b1") )))"')"
 assert_contains "the others' total counts a shared image part once, and none agent-shadow already counted; how to remove them" \
   "Not agent-shadow's: ${other_total} (sizes shown as ? are not included) (an image marked shared holds data already counted: it is counted once); agent-shadow never removes these ('container image rm NAME', 'container rm NAME', 'container volume rm NAME')." "$others"
@@ -696,13 +697,15 @@ assert_equal "docker/podman: every image with its id and size; an untagged one b
 # Docker/Podman: an image's size includes layers shared with other images (both e2e-base and postgres
 # below sit on shared layers), so the others' images part is the engine's total less agent-shadow's
 dfake='_volume_names() { print home-app; }; _container_names() { :; }
-  _image_exists() { [[ "$1" == agent-base:ubuntu24 ]]; }
-  _eng_image_parts() { [[ "$1" == agent-base:ubuntu24 ]] && print "sha256:a1 700"; return 0; }
-  _eng_images_all() { printf "agent-base:ubuntu24\tsha256:a1 700\nshadow-e2e-base:ubuntu24\tsha256:e1 700\npostgres:16-alpine\tsha256:p1 400\n"; }
+  _image_exists() { [[ "$1" == (agent-base:ubuntu24|agent-proxy:latest) ]]; }
+  _eng_image_parts() { case "$1" in agent-base:ubuntu24) print "sha256:a1 700" ;; agent-proxy:latest) print "sha256:a2 100" ;; esac; }
+  _eng_images_all() { printf "agent-base:ubuntu24\tsha256:a1 700\nagent-proxy:latest\tsha256:a2 100\nshadow-e2e-base:ubuntu24\tsha256:e1 700\npostgres:16-alpine\tsha256:p1 400\n"; }
   _eng_volume_bytes() { print 10; }; _eng_container_bytes() { :; }'
 out="$(AGENT_SHADOW_ENGINE=docker us "$dfake"'; _eng_df_totals() { printf "images 1500\nvolumes 10\ncontainers 0\n"; }; cmd_usage')"
-assert_contains "docker/podman: the others' images count each layer once (engine total 1500 less agent-shadow's 700)" \
-  "Not agent-shadow's: 800 B (image sizes include layers shared with other images: the total counts each layer once); agent-shadow never removes these" "$out"
+assert_contains "docker/podman: the others' images are the engine's total (1500) less agent-shadow's image sizes (800), noted" \
+  "Not agent-shadow's: 700 B (images: docker's images total less agent-shadow's image sizes, so this can be a little low); agent-shadow never removes these" "$out"
+assert_contains "docker/podman: agent-shadow's total notes that its image sizes include shared layers" \
+  "agent-shadow uses 810 B (docker image sizes include layers they share, so this can be a little high)" "$out"
 out="$(AGENT_SHADOW_ENGINE=docker us "$dfake"'; _eng_df_totals() { :; }; cmd_usage')"
 assert_contains "docker/podman: without the engine's total the images' part is unknown, not a sum of overlapping sizes" \
   "Not agent-shadow's: 0 B (sizes shown as ? are not included) (the images' part is unknown: docker gave no total)" "$out"
