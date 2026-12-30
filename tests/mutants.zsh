@@ -143,6 +143,12 @@ m tools-missing-image unit:image lib/agent-shadow/cmd_tools.zsh \
 m register-loses-distro unit:image lib/agent-shadow/cmd_register.zsh \
   '    if _registry_lookup_path "$target_dir"; then' '    if false; then' \
   "re-registering a workspace without --distro resets its distro to default"
+m unregister-purge-drops-shared-net unit:registry lib/agent-shadow/cmd_register.zsh \
+  '    if [[ "$reg_net" == "shadow-${slug}-net" ]]; then' '    if [[ -n "$reg_net" ]]; then' \
+  "unregister --purge removes shared shadow-net instead of only isolated networks"
+m unregister-purge-keeps-failed-entry unit:registry lib/agent-shadow/cmd_register.zsh \
+  '    if (( ${#failed} )); then' '    if false; then' \
+  "unregister --purge deletes the registry entry even when volume removal failed"
 m tools-ignores-workspace-distro unit:image lib/agent-shadow/cmd_tools.zsh \
   '    if _registry_lookup "${PWD:A}"; then' '    if false; then' \
   "tools inside a workspace ignores its registered distro"

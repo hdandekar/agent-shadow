@@ -44,7 +44,7 @@ is created if missing and never removed. Approval dialogs are suppressed.
 | network | a running container is reused only on the requested network (shared vs `--isolated`, for `run` and `connect`); a refused run starts no proxy; `stop` stops the workspace's proxy |
 | egress | an `--isolated` network has no direct internet; an allowlisted registry works through the proxy; other hosts are refused and reported; `egress allow` takes effect; approval during a session works on retry and is stored for that workspace only; the proxy stops with the session |
 | wash | `/home/agent` is emptied, project files are untouched |
-| registry | two folders with the same name get separate slugs and separate `/home/agent`; `unregister` by path removes only that folder |
+| registry | two folders with the same name get separate slugs and separate `/home/agent`; `unregister` by path removes only that folder; `unregister --purge` also removes its containers and home volume |
 | traffic | a host not on the allowlist is listed; `'*.example.org'` covers `example.org` exactly as in the proxy; a connection to the Mac (gateway) is listed and labelled; `--all`, `--clear` |
 | usage | lists the images, the toolchain volume, both workspaces' home volumes and the running workspace container, each with a size found (none `?`; images and toolchains above zero); leaves out an unrelated `home-*` volume; prints agent-shadow's total and the engine's total for everything |
 | doctor | finds the images; reports a registered folder that is gone; reports an image built from an older template, and `run` warns about it but still runs |

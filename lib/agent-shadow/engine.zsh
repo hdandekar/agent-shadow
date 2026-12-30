@@ -395,6 +395,20 @@ _eng_rm() {
   _eng rm "$@" >/dev/null 2>&1 || true
 }
 
+# _eng_rm_reported <kind> <name> <command…> : run a resource removal, print status, return 1 on error
+_eng_rm_reported() {
+  local kind="$1" name="$2" out
+  shift 2
+  if out="$("$@" 2>&1)"; then
+    _ok "Removed ${kind} ${name}"
+    return 0
+  else
+    out="${out##*$'\n'}"
+    _warn "Could not remove ${kind} ${name}${out:+: ${out//\%/%%}}"
+    return 1
+  fi
+}
+
 _eng_proxy_start() {
   local pname="$1" net="$2" dir="$3"
   local -a common_args=(

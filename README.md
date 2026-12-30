@@ -284,7 +284,7 @@ to your append file, `run` warns that the image is out of date. It keeps working
 
 ```bash
 agent-shadow wash                        # empty this project's /home/agent (logins, history); project files stay
-agent-shadow unregister ~/work/my-app    # forget a project
+agent-shadow unregister ~/work/my-app    # forget a project (--purge also deletes its volume/network)
 agent-shadow uninstall                   # remove all projects' containers, home volumes, networks and config
 agent-shadow uninstall --purge           # ... and the images, toolchains and shadow-net
 brew uninstall agent-shadow
@@ -322,13 +322,13 @@ rest. Run `brew uninstall` only after that.
 | :--- | :--- |
 | `init [--distro NAME] [--subnet CIDR] [--force]` | Build the images, create the toolchain volume and `shadow-net` (`--force` rebuilds) |
 | `register [dir] [--distro NAME] [--isolated \| --network NAME] [--subnet CIDR]` | Register a project folder |
-| `unregister <dir>` | Forget a project (prints how to delete its volume and network) |
+| `unregister [--purge] <dir>` | Forget a project (`--purge` also deletes its containers, home volume, and isolated network) |
 | `run [opts] <program> [args…]` | Run a program in the project's VM (starts it, or joins it when it runs) |
 | `start [dir] [opts]` / `stop [dir] [--all]` | Keep the project's VM running until `stop` / stop it and every session in it |
 | `connect [dir]` (alias `shell`) | Shell in the project's VM |
 | `wash [dir] [--force]` | Empty the project's `/home/agent` |
 | `tools [--stop] <mise args…>` | Run mise with write access to the toolchains (`--stop`: stop running sessions first) |
-| `list` | Registered projects and what's running in each (`background` for the project's VM, `proxy`) |
+| `list` | Registered projects and what's running in each (uptime, IP, CPU/memory, ports, network) |
 | `usage` | Disk space of agent-shadow's images, toolchain and home volumes and containers, its total, and the engine's total for everything (on macOS measured in Apple container's data folder; `?` when not found) |
 | `traffic [dir] [--all] [--follow] [--clear]` | Recorded DNS lookups and connections |
 | `egress [dir] list \| allow <host> \| revoke <host> \| watch` | Approvals for `--isolated` projects |

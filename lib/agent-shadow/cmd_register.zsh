@@ -94,15 +94,25 @@ cmd_register() {
 }
 
 cmd_unregister() {
-  local target_dir="${1:-}"
+  local target_dir="" purge=0
+  while (( $# )); do
+    case "$1" in
+      --purge) purge=1 ;;
+      -*) _die "Unknown option for 'unregister': $1\n  Usage: agent-shadow unregister [--purge] <dir>" ;;
+      *)
+        [[ -z "$target_dir" ]] || _die "Unexpected extra argument for 'unregister': $1"
+        target_dir="$1" ;;
+    esac
+    shift
+  done
   [[ -z "$target_dir" ]] && \
-    _die "Usage: agent-shadow unregister <dir>"
+    _die "Usage: agent-shadow unregister [--purge] <dir>"
 
   # By registered path (the folder may already be deleted) or by slug.
   local slug reg_net
   if _registry_lookup_path "${target_dir:A}" || _registry_lookup_by_slug "$target_dir"; then
     slug="$REPLY_SLUG"; target_dir="$REPLY_ROOT"
-    reg_net="$REPLY_NETWORK"   # remembered before the entry is gone (cleanup hints)
+    reg_net="$REPLY_NETWORK"   # remembered before the entry is gone (cleanup / --purge)
   else
     _die "'${target_dir}' is not a registered workspace (neither its path nor its slug).\n  Run 'agent-shadow list' to view registered workspaces."
   fi
@@ -111,16 +121,55 @@ cmd_unregister() {
   _info "Path: ${target_dir}"
   _info "Slug: ${slug}"
 
+  # Start Apple's container service first, or a stopped service lists no
+  # containers and the volume they hold stays in use.
+  if (( purge )); then
+    _ensure_container_system
+  fi
+
+  # Own containers for this workspace (agents first, proxy last)
+  local -a agents=() proxies=() leftovers=()
+  local c
+  for c in ${(f)"$(_container_names -a)"}; do
+    _container_owner "$c" || continue
+    [[ "$REPLY_SLUG" == "$slug" ]] || continue
+    if [[ "$REPLY_ROLE" == proxy ]]; then proxies+=("$c"); else agents+=("$c"); fi
+  done
+  leftovers=("${agents[@]}" "${proxies[@]}")
+
+  if (( purge )); then
+    local -a failed=() existing=()
+    for c in "${leftovers[@]}"; do
+      _eng_stop "$c"
+      _eng_rm_reported container "$c" _eng rm -f "$c" || failed+=("$c")
+    done
+    existing=(${(f)"$(_volume_names)"})
+    if (( ${existing[(Ie)home-${slug}]} )); then
+      _eng_rm_reported volume "home-${slug}" _eng volume rm "home-${slug}" || failed+=("home-${slug}")
+    fi
+    if [[ "$reg_net" == "shadow-${slug}-net" ]]; then
+      existing=(${(f)"$(_network_names)"})
+      if (( ${existing[(Ie)$reg_net]} )); then
+        _eng_rm_reported network "$reg_net" _eng network rm "$reg_net" || failed+=("$reg_net")
+      fi
+    fi
+    if (( ${#failed} )); then
+      _warn "Registry entry kept for '${slug}' (${failed[*]} still left). Fix the issue above and re-run: agent-shadow unregister --purge ${slug}"
+      return 1
+    fi
+    _registry_remove "$slug"
+    _integrity_forget "$slug"
+    rm -rf "$(_egress_ws_dir "$slug")" 2>/dev/null || true
+    _ok "Workspace '${slug}' unregistered and purged."
+    return 0
+  fi
+
   _registry_remove "$slug"
   _integrity_forget "$slug"
   rm -rf "$(_egress_ws_dir "$slug")" 2>/dev/null || true
   _warn "Workspace removed from the registry."
 
-  # Containers of this workspace (incl. stopped ones): they keep the volume in use.
-  local -a leftovers=()
-  leftovers=(${(f)"$(_container_names -a | grep -E "^(agent-(.+-)?${slug}|shadow-proxy-${slug})\$" || true)"})
-
-  _info "Volumes and networks are NOT deleted automatically. To clean up:"
+  _info "Volumes and networks are NOT deleted automatically (pass --purge next time, or clean up manually):"
   (( ${#leftovers} )) && _info "  ${AGENT_ENGINE} rm -f ${leftovers[*]}      # first: they still use the volume"
   _info "  ${AGENT_ENGINE} volume rm home-${slug}"
   # Only a workspace-specific network (registered --isolated) is ours to delete;

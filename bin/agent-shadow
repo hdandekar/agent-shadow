@@ -65,7 +65,7 @@ In a project folder:
 Housekeeping:
   list                         Projects and what runs in each
   usage                        Disk space of the images, volumes and containers
-  unregister <dir>             Forget a project
+  unregister [--purge] <dir>   Forget a project (--purge: remove volume/network too)
   doctor                       Check the setup
   uninstall [--purge]          Remove containers, volumes and config
   man                          The full manual
@@ -108,8 +108,8 @@ COMMANDS
                 Build the base image and the shared toolchain volume.
   register    [dir] [--distro NAME] [--isolated | --network NAME] [--subnet CIDR]
                 Make a folder a project. Refuses /, $HOME and /Users.
-  unregister  <dir>
-                Forget a project; prints how to delete its /home/agent volume.
+  unregister  [--purge] <dir>
+                Forget a project (--purge also deletes its containers, /home/agent volume, and isolated network).
   run         [opts] <program> [args…]
                 Run a program in the project of the current folder (or a parent). Arguments after
                 the program are its own: `run claude --resume`, `run bash -c 'make test'`.

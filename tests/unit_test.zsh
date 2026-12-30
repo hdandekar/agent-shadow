@@ -195,6 +195,40 @@ assert_equal "a background (start) container is recognised" "wheres-shadow backg
 assert_equal "a program name with dashes stays whole" "shadow script-sh" "$(owner agent-script-sh-shadow)"
 assert_equal "an egress proxy is recognised" "shadow proxy" "$(owner shadow-proxy-shadow)"
 assert_equal "another tool's agent-* container belongs to no workspace" "none" "$(owner agent-other)"
+
+# unregister --purge: removes owned containers (agents before proxy), home volume, and isolated net only
+mkdir -p "${T}/purge/config/agent-shadow" "${T}/purge/ws1" "${T}/purge/ws2"
+print -l \
+  "ws1|${T}/purge/ws1|ubuntu24|shadow-ws1-net" \
+  "ws2|${T}/purge/ws2|ubuntu24|shadow-net" \
+  > "${T}/purge/config/agent-shadow/workspaces"
+prg() {
+  : > "${T}/purge/eng.log"
+  XDG_CONFIG_HOME="${T}/purge/config" zsh -c '
+    set -euo pipefail
+    source "$1/helpers.zsh"; source "$1/engine.zsh"; source "$1/integrity.zsh"; source "$1/egress.zsh"; source "$1/cmd_register.zsh"
+    _ensure_container_system() { true; }
+    _container_names() { print -l agent-ws1 shadow-proxy-ws1 agent-ws2 agent-other; }
+    _volume_names() { print -l home-ws1 home-ws2 mise-store; }
+    _network_names() { print -l shadow-ws1-net shadow-net; }
+    _eng_stop() { print -r -- "stop:$1" >> "'"${T}/purge/eng.log"'"; }
+    _eng() { print -r -- "eng:$*" >> "'"${T}/purge/eng.log"'"; [[ "${FAIL_VOL:-}" == 1 && "$1 $2" == "volume rm" ]] && return 1 || return 0; }
+    eval "$2"
+  ' x "$LIB" "$1" 2>&1
+}
+out="$(FAIL_VOL=1 prg 'cmd_unregister --purge ws1')" && rc=0 || rc=$?
+assert_equal "unregister --purge fails and keeps registry entry when volume rm fails" "1" "$rc"
+assert_contains "…keeping the slug in workspaces" "ws1|" "$(<"${T}/purge/config/agent-shadow/workspaces")"
+out="$(prg 'cmd_unregister --purge ws1')"
+log="$(<"${T}/purge/eng.log")"
+assert_contains "unregister --purge stops and removes workspace containers" "eng:rm -f agent-ws1" "$log"
+assert_contains "…including its proxy" "eng:rm -f shadow-proxy-ws1" "$log"
+assert_not_contains "…leaving other tools' agent-* containers alone" "agent-other" "$log"
+assert_contains "…removes home volume" "eng:volume rm home-ws1" "$log"
+assert_contains "…and removes isolated network" "eng:network rm shadow-ws1-net" "$log"
+assert_not_contains "…and forgets ws1 from workspaces" "ws1|" "$(<"${T}/purge/config/agent-shadow/workspaces")"
+out="$(prg 'cmd_unregister --purge ws2')"
+assert_not_contains "unregister --purge never removes shared shadow-net" "network rm shadow-net" "$(<"${T}/purge/eng.log")"
 fi
 
 # ---------------------------------------------------------------------------

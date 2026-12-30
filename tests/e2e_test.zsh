@@ -493,6 +493,9 @@ sec_registry() {
   check "unregister by path removes only that folder" '! grep -qF "|${d1}|" "$REG" && grep -qF "|${d2}|" "$REG"'
   CWD="$d1"; as run bash -c true
   expect_rc "run in an unregistered folder fails" 1
+  CWD="$ROOT"; as unregister --purge "$d2"
+  check "unregister --purge removes the folder, its home volume, and leaves nothing behind" \
+    '! grep -qF "|${d2}|" "$REG" && ! exists_volume "home-${s2}"'
 }
 
 # ---------------------------------------------------------------------------
