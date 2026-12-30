@@ -188,6 +188,7 @@ cleanup() {
   done
   for v in ${(f)"$(v_names | grep -F -- "$PFX")"}; do command "$ENG" volume rm "$v" >/dev/null 2>&1; done
   for n in ${(f)"$(n_names | grep -F -- "$PFX")"}; do command "$ENG" network rm "$n" >/dev/null 2>&1; done
+  command "$ENG" image rm "${PFX}frgn:latest" >/dev/null 2>&1 || true   # sec_usage's second name for the base image
   [[ -n "${E2E_CLEAN_MISE:-}" ]] && command "$ENG" volume rm "$AGENT_SHADOW_MISE_VOLUME" >/dev/null 2>&1
   [[ -n "${E2E_CLEAN_IMAGES:-}" ]] && command "$ENG" image rm "$BASE_IMG" "$PROXY_IMG" >/dev/null 2>&1
   rm -rf "$ROOT"
@@ -541,6 +542,8 @@ sec_usage() {
   CWD="$W1"; as start; need "start a workspace container"
   local fv="home-${PFX}frgn"
   command "$ENG" volume create "$fv" >/dev/null 2>&1
+  local fi="${PFX}frgn:latest"   # another name for the base image: one snapshot, two names
+  command "$ENG" image tag "$BASE_IMG" "$fi" >/dev/null 2>&1
   CWD="$ROOT"; as usage
   expect_rc "usage succeeds" 0
   # sized <name> [nonzero] : a row for <name> with a size found (not ?), optionally above zero
@@ -562,10 +565,15 @@ sec_usage() {
   check "…but under 'Not agent-shadow's', with its size" 'listed_with_size "$others_part" "$fv"'
   check "…with their own total and a note that agent-shadow never removes them" \
     '[[ "$others_part" == *"agent-shadow never removes these"* ]]'
-  expect_not_in "every size was found (none unknown)" "sizes shown as ? are not included"
+  # an image under another name (registry prefix allowed: Podman shows localhost/…), marked shared
+  check "an unrelated image is listed under 'Not agent-shadow's', with its size, as shared with agent-shadow's" \
+    'print -r -- "$others_part" | awk -v n="$fi" '"'"'($1 == n || substr($1, length($1) - length(n)) == "/" n) && /image, shared/ && $NF != "?" { f = 1 } END { exit !f }'"'"''
+  check "every size of agent-shadow's own items was found (none unknown)" \
+    '[[ "$own_part" != *"sizes shown as ? are not included"* ]]'
   expect_in "agent-shadow's total" "agent-shadow uses "
   expect_in "the engine's total for everything" "All of "
   command "$ENG" volume rm "$fv" >/dev/null 2>&1
+  command "$ENG" image rm "$fi" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------------------

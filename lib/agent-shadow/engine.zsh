@@ -496,6 +496,45 @@ _eng_image_parts() {
   _eng image inspect --format '{{.Id}} {{.Size}}' "$tag" 2>/dev/null | awk 'NF == 2 && $2 ~ /^[0-9]+$/' || true
 }
 
+# _eng_images_all : every image in the engine, one line each: "<name>\t<key> <bytes>[ <key> <bytes>…]",
+# keys as _eng_image_parts gives them, so a part shared with another image is recognised. An image
+# whose size is not found has nothing after the tab. Names are as the engine stores them (with
+# their registry: docker.io/library/ubuntu:24.04, localhost/agent-base:ubuntu24).
+_eng_images_all() {
+  local n ds d b out
+  if [[ "$AGENT_ENGINE" == container ]]; then
+    command -v jq >/dev/null 2>&1 || return 0
+    [[ -n "${_APPLE_IMAGES_JSON:-}" ]] || typeset -g _APPLE_IMAGES_JSON="$(command container image ls --format json 2>/dev/null || true)"
+    print -r -- "$_APPLE_IMAGES_JSON" | jq -r '.[]? | (.configuration.name // empty) + "\t" + ([.variants[]?.digest // empty] | join(" "))' 2>/dev/null |
+    while IFS=$'\t' read -r n ds; do
+      [[ -n "$n" ]] || continue
+      out=""
+      for d in ${=ds}; do   # only the variants unpacked here have a snapshot (one platform of a multi-platform image)
+        d="${d#sha256:}"; b="$(_dir_bytes "$(_apple_data_dir)/snapshots/${d}")"
+        [[ -n "$b" ]] && out+="${out:+ }${d} ${b}"
+      done
+      print -r -- "${n}"$'\t'"${out}"
+    done || true
+    return 0
+  fi
+  local -a names=() ids=()
+  local id
+  while IFS='|' read -r n id; do
+    [[ -n "$id" ]] || continue
+    [[ "$n" == *"<none>"* ]] && n="<none>@${${id#sha256:}[1,12]}"
+    names+=("$n"); ids+=("$id")
+  done < <(_eng image ls --no-trunc --format '{{.Repository}}:{{.Tag}}|{{.ID}}' 2>/dev/null || true)
+  (( ${#ids} )) || return 0
+  local -A size=()
+  while read -r id b; do
+    [[ "$b" == <-> ]] && size[${id#sha256:}]="${id} ${b}"
+  done < <(_eng image inspect --format '{{.Id}} {{.Size}}' "${(u)ids[@]}" 2>/dev/null || true)
+  local i
+  for (( i = 1; i <= ${#ids}; i++ )); do
+    print -r -- "${names[i]}"$'\t'"${size[${ids[i]#sha256:}]:-}"
+  done
+}
+
 # _eng_container_bytes <name> : on Apple container the VM's whole disk (its copy of the image's
 # filesystem included); on Docker/Podman what the container wrote on top of its image
 _eng_container_bytes() {

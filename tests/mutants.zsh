@@ -175,6 +175,21 @@ m usage-others-lists-builder unit:usage lib/agent-shadow/cmd_usage.zsh \
 m usage-others-lists-own unit:usage lib/agent-shadow/cmd_usage.zsh \
   '    (( ${owned[(Ie)$n]} )) && continue' '    true' \
   "usage lists agent-shadow's own volumes and containers again as not agent-shadow's"
+m usage-others-lists-own-images unit:usage lib/agent-shadow/cmd_usage.zsh \
+  '    _usage_image_is "$name" "${own_imgs[@]}" && continue' '    true' \
+  "usage lists agent-shadow's own images again as not agent-shadow's"
+m usage-others-image-part-twice unit:usage lib/agent-shadow/cmd_usage.zsh \
+  '        if (( ${+counted[${pk[i]}]} )); then' '        if false; then' \
+  "usage counts an image part again under not agent-shadow's when another image already holds it"
+m usage-others-sums-docker-layers unit:usage lib/agent-shadow/cmd_usage.zsh \
+  '        elif [[ "$AGENT_ENGINE" != container ]]; then counted[${pk[i]}]=1' '        elif false; then :' \
+  "usage adds up Docker/Podman image sizes, counting shared layers once per image (more than the engine's total)"
+m usage-own-total-hides-layer-note unit:usage lib/agent-shadow/cmd_usage.zsh \
+  '  [[ "$AGENT_ENGINE" != container ]] && (( ${#own_imgs} > 1 )) && own_note=' '  false && own_note=' \
+  "usage gives agent-shadow's Docker/Podman total without saying shared layers can make it high"
+m usage-others-lists-vminit unit:usage lib/agent-shadow/cmd_usage.zsh \
+  '    boot=0; [[ "$AGENT_ENGINE" == container && "$name" == */apple/containerization/vminit:* ]] && boot=1' '    boot=0' \
+  "usage offers Apple's VM boot image (vminit) for removal under not agent-shadow's"
 m usage-shared-part-twice unit:usage lib/agent-shadow/cmd_usage.zsh \
   'NF == 2 && $2 ~ /^[0-9]+$/ && !seen[$1]++ { t += $2 }' 'NF == 2 && $2 ~ /^[0-9]+$/ { t += $2 }' \
   "usage counts an image snapshot two images share twice"
