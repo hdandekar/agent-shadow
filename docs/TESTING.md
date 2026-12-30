@@ -5,7 +5,9 @@ The real end-to-end suite lives in [tests/e2e_test.zsh](../tests/e2e_test.zsh) (
 The host-only tests have sections too: `make test SECTIONS=egress,vm` runs only those
 (`zsh tests/unit_test.zsh --list` names them; the safety checks always run). `make mutants` runs each
 host-only mutant against just the sections named for it (`unit:egress` in tests/mutants.zsh), so
-a mutant counts as caught only when the test meant for it fails, and the whole run takes minutes.
+a mutant counts as caught only when the test meant for it fails. Host-only mutants run in parallel
+(one per CPU core; `--jobs N` to change it), and each mutant's run stops at its first failing test,
+which is what catches it; the baseline still runs in full.
 
 ## Before you start
 
@@ -43,7 +45,7 @@ is created if missing and never removed. Approval dialogs are suppressed.
 | lifecycle | `list` shows the running workspace with uptime, IP and resources; `start -p` publishes on 127.0.0.1 only (not on the Mac's network address); `connect` and an attaching `run` run as `agent` and get the toolchains and `--env-file`; `stop` reports files changed since `start` and removes the container |
 | network | a running container is reused only on the requested network (shared vs `--isolated`, for `run` and `connect`); a refused run starts no proxy; `stop` stops the workspace's proxy |
 | egress | an `--isolated` network has no direct internet; an allowlisted registry works through the proxy; other hosts are refused and reported; `egress allow` takes effect; approval during a session works on retry and is stored for that workspace only; the proxy stops with the session |
-| wash | `/home/agent` is emptied, project files are untouched |
+| wash | state written in `/home/agent` (checked there first, in a new VM) is emptied by wash; project files are untouched |
 | registry | two folders with the same name get separate slugs and separate `/home/agent`; `unregister` by path removes only that folder; `unregister --purge` also removes its containers and home volume |
 | traffic | a host not on the allowlist is listed; `'*.example.org'` covers `example.org` exactly as in the proxy; a connection to the Mac (gateway) is listed and labelled; `--all`, `--clear` |
 | usage | lists the images, the toolchain volume, both workspaces' home volumes and the running workspace container, each with a size found (none `?`; images and toolchains above zero); lists an unrelated `home-*` volume only under "Not agent-shadow's", with its size, and the base image under another name there too, as `image, shared`; prints agent-shadow's total, the others' total and the engine's total for everything |
@@ -73,7 +75,9 @@ touching other tools' containers, …) and runs the `make e2e` sections that sho
 - `✗ SURVIVED`: the bug went unnoticed, so that check needs work. Paste it.
 - `? STALE`: the code changed and the mutant no longer applies.
 
-The unmodified copy is run first; if that baseline fails, the mutant results mean nothing.
+The unmodified copy is run first; if that baseline fails, the mutant results mean nothing. Mac mutants
+run one at a time (one engine), each stopping at its first failing check, so a killed mutant's log
+shows only the check that caught it.
 
 **Why it is slow:** every mutant is a separate `make e2e` run of its sections, setup included
 (`init` check, two `register`s, `tools use -g node@24`), and every `run` boots a fresh VM. With 28 Mac

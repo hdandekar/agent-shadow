@@ -11,9 +11,13 @@
 #   zsh tests/mutants.zsh --only NAME[,…]   just these mutants
 #   zsh tests/mutants.zsh --check           only check every mutant still applies (no tests)
 #   zsh tests/mutants.zsh --list
+#   --jobs N                                unit mutants run N at a time (default: CPU cores);
+#                                           Mac mutants always run one at a time (one engine)
 #
 # Your working tree is never modified. Before the mutants, the unmodified copy is tested once
 # (baseline) — mutants only mean something if that passes. --no-baseline skips it.
+# A mutant's run stops at its first failing test (AGENT_SHADOW_FAIL_FAST=1): one failure is what
+# kills it, and a mutant that survives runs every test anyway. The baseline runs in full.
 # Mutants that change the Containerfile are not listed: `init` keeps an existing image, so
 # they would not reach the containers.
 
@@ -72,6 +76,9 @@ m vm-joins-closing unit:vm lib/agent-shadow/session.zsh \
 m vm-claim-ignored unit:vm lib/agent-shadow/session.zsh \
   'if [ $((now - ${c:-0})) -lt "${AGENT_SHADOW_CLAIM_TTL:-60}" ]; then busy=1; else rm -f "$f"; fi' 'rm -f "$f"' \
   "a VM closes between run's join and its exec (failed to start process / container is stopped)"
+m vm-taken-claim-closes unit:vm lib/agent-shadow/session.zsh \
+  '        c=0; read -r c 2>/dev/null < "$f" || { busy=1; continue; }' '        c=0; read -r c 2>/dev/null < "$f"' \
+  "the VM closes as a joined session starts (its claim gone, its entry not yet listed): exit 137"
 m vm-join-unlocked unit:vm lib/agent-shadow/session.zsh \
   '  mkdir "$d/lock" 2>/dev/null || continue' '  mkdir -p "$d/lock"' \
   "the VM closes while a run is joining it"
@@ -146,6 +153,9 @@ m register-loses-distro unit:image lib/agent-shadow/cmd_register.zsh \
 m unregister-purge-drops-shared-net unit:registry lib/agent-shadow/cmd_register.zsh \
   '    if [[ "$reg_net" == "shadow-${slug}-net" ]]; then' '    if [[ -n "$reg_net" ]]; then' \
   "unregister --purge removes shared shadow-net instead of only isolated networks"
+m unregister-purge-gone-vm-fails unit:registry lib/agent-shadow/cmd_register.zsh \
+  '      if ! _unregister_listed "$c"; then _ok "Removed container ${c}"; continue; fi' '      true' \
+  "unregister --purge fails when a session VM removed itself on stop (rm then finds nothing)"
 m unregister-purge-keeps-failed-entry unit:registry lib/agent-shadow/cmd_register.zsh \
   '    if (( ${#failed} )); then' '    if false; then' \
   "unregister --purge deletes the registry entry even when volume removal failed"
@@ -251,6 +261,14 @@ m publish-all-interfaces mac:lifecycle lib/agent-shadow/session.zsh \
 m attach-drops-env mac:run,lifecycle lib/agent-shadow/cmd_run.zsh \
   '  exec_args+=("${env_args[@]}" "${egress_env[@]}")' '  exec_args+=("${egress_env[@]}")' \
   "--env/--env-file never reach the session (they only go to the exec, not into the shared VM)"
+m traffic-closing-vm-reads-nothing unit:traffic lib/agent-shadow/cmd_traffic.zsh \
+  $'    out="$(_eng exec "$vm" /bin/sh -c \'cat /home/agent/.traffic.log 2>/dev/null; exit 0\' 2>/dev/null)" && { print -r -- "$out"; return 0; }' \
+  $'    out="$(_eng exec "$vm" /bin/sh -c \'cat /home/agent/.traffic.log 2>/dev/null; exit 0\' 2>/dev/null)"; print -r -- "$out"; return 0' \
+  "traffic reports nothing recorded when the VM is closing (exec fails) instead of reading the home volume"
+m traffic-closing-vm-clear-skipped unit:traffic lib/agent-shadow/cmd_traffic.zsh \
+  '    _eng exec "$vm" /bin/sh -c "$clear_cmd" >/dev/null 2>&1 && return 0' \
+  '    _eng exec "$vm" /bin/sh -c "$clear_cmd" >/dev/null 2>&1; return 0' \
+  "traffic --clear says cleared when the VM is closing but clears nothing"
 m traffic-own-matcher mac:traffic lib/agent-shadow/cmd_traffic.zsh \
   '_traffic_known() { _allowlist_match "$1" "${eres[@]}"; }' \
   '_traffic_known() { local p; for p in "${DEFAULT_ALLOWLIST[@]}" ${(f)"$(_egress_read_list "$ALLOWLIST_FILE")"}; do [[ "${1%:*}" == $~p ]] && return 0; done; return 1; }' \
@@ -301,13 +319,14 @@ m runs-as-root mac:run,lifecycle lib/agent-shadow/session.zsh \
 
 
 # ---------------------------------------------------------------------------
-MODE="unit" ONLY="" CHECK=0 BASELINE=1
+MODE="unit" ONLY="" CHECK=0 BASELINE=1 JOBS=""
 while (( $# )); do
   case "$1" in
     --unit) MODE=unit ;; --mac) MODE=mac ;; --all) MODE=all ;;
     --only) shift; ONLY="${1:-}"; MODE=all ;;
     --check) CHECK=1; MODE=all ;;
     --no-baseline) BASELINE=0 ;;
+    --jobs) shift; JOBS="${1:-}"; [[ "$JOBS" == <1-> ]] || { print -u2 "--jobs needs a number"; exit 2; } ;;
     --list) for e in "${M[@]}"; do f=("${(@ps:\x1f:)e}"); printf '%-28s %-16s %s\n' "${f[1]}" "${f[2]}" "${f[6]}"; done; exit 0 ;;
     *) print -u2 "Unknown option: $1"; exit 2 ;;
   esac
@@ -328,13 +347,13 @@ snapshot() {
 apply() {
   FROM="$3" TO="$4" perl -0777 -pi -e '$n += s/\Q$ENV{FROM}\E/$ENV{TO}/; END { exit($n ? 0 : 3) }' "$1/$2"
 }
-# run_suite <copy> <suite> <log> : 0 = tests passed
+# run_suite <copy> <suite> <log> [fast] : 0 = tests passed; "fast" stops at the first failure
 run_suite() {
-  local dir="$1" suite="$2" log="$3"
+  local dir="$1" suite="$2" log="$3" fast="${4:+1}"
   if [[ "$suite" == unit:* ]]; then
-    zsh "${dir}/tests/unit_test.zsh" --only "${suite#unit:}" > "$log" 2>&1
+    AGENT_SHADOW_FAIL_FAST="$fast" zsh "${dir}/tests/unit_test.zsh" --only "${suite#unit:}" > "$log" 2>&1
   else
-    zsh "${dir}/tests/mac_e2e_test.zsh" --only "${suite#mac:}" > "$log" 2>&1
+    AGENT_SHADOW_FAIL_FAST="$fast" zsh "${dir}/tests/mac_e2e_test.zsh" --only "${suite#mac:}" > "$log" 2>&1
   fi
 }
 wanted() {   # wanted <name> <suite>
@@ -384,33 +403,74 @@ if (( BASELINE && ! CHECK )); then
   fi
 fi
 
-print -P "\n%B── mutants ──%b"
-killed=0 survived=0 stale=0
-local -a bad=()
-for e in "${todo[@]}"; do
-  f=("${(@ps:\x1f:)e}")
-  name="${f[1]}" suite="${f[2]}" file="${f[3]}" from="${f[4]}" to="${f[5]}" why="${f[6]}"
-  copy="${T}/${name}"; rm -rf "$copy"; cp -R "$BASE" "$copy"
+# run_one <index> <entry> : apply one mutant to its own copy and run its suite; the result goes to
+# ${T}/res/<index> as "stale", "applies" (--check) or "<exit code> <time>"
+run_one() {
+  local i="$1"; local -a f=("${(@ps:\x1f:)2}")
+  local name="${f[1]}" suite="${f[2]}" file="${f[3]}" from="${f[4]}" to="${f[5]}"
+  local copy="${T}/m-${i}" t0 rc
+  rm -rf "$copy"; cp -R "$BASE" "$copy"
   if ! apply "$copy" "$file" "$from" "$to"; then
-    stale=$(( stale + 1 )); bad+=("${name}: STALE (text not found in ${file})")
-    print -P "%F{yellow}  ? STALE%f    ${name}: the text to change is no longer in ${file}"
-    rm -rf "$copy"; continue
-  fi
-  if (( CHECK )); then print -P "%F{green}  ✓ applies%f  ${name}"; rm -rf "$copy"; continue; fi
-  log="${LOGS}/${name}.log"
-  t0=$EPOCHREALTIME
-  run_suite "$copy" "$suite" "$log"; rc=$?; took="$(elapsed $t0)"
-  if (( rc == 0 )); then
-    survived=$(( survived + 1 )); bad+=("${name}: SURVIVED — ${why}")
-    print -P "%F{red}  ✗ SURVIVED%f ${name}  (${why}) — no test noticed; ${took}; log: ${log}"
+    rm -rf "$copy"; print stale > "${T}/res/${i}.tmp"
+  elif (( CHECK )); then
+    rm -rf "$copy"; print applies > "${T}/res/${i}.tmp"
   else
-    killed=$(( killed + 1 ))
-    caught="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '✗ (\[FAIL\]|FAIL)' | head -2 | sed -E 's/^ *✗ (\[FAIL\]|FAIL) */"/; s/$/"/' | paste -sd ';' -)"
-    print -P "%F{green}  ✓ KILLED%f   ${name}  (${why})  %F{8}${took}%f"
-    print -r -- "               caught by: ${caught:-the suite exited non-zero}"
+    t0=$EPOCHREALTIME
+    run_suite "$copy" "$suite" "${LOGS}/${name}.log" fast; rc=$?
+    rm -rf "$copy"; print -r -- "$rc $(elapsed $t0)" > "${T}/res/${i}.tmp"
   fi
-  rm -rf "$copy"
+  mv "${T}/res/${i}.tmp" "${T}/res/${i}"   # whole result or none
+}
+# report <index> <entry> : print one mutant's result (in list order) and count it
+report() {
+  local i="$1"; local -a f=("${(@ps:\x1f:)2}")
+  local name="${f[1]}" file="${f[3]}" why="${f[6]}" r rc took caught log="${LOGS}/${f[1]}.log"
+  r="$(<"${T}/res/${i}")"
+  case "$r" in
+    stale)
+      stale=$(( stale + 1 )); bad+=("${name}: STALE (text not found in ${file})")
+      print -P "%F{yellow}  ? STALE%f    ${name}: the text to change is no longer in ${file}" ;;
+    applies) print -P "%F{green}  ✓ applies%f  ${name}" ;;
+    *)
+      rc="${r%% *}" took="${r#* }"
+      if (( rc == 0 )); then
+        survived=$(( survived + 1 )); bad+=("${name}: SURVIVED — ${why}")
+        print -P "%F{red}  ✗ SURVIVED%f ${name}  (${why}) — no test noticed; ${took}; log: ${log}"
+      else
+        killed=$(( killed + 1 ))
+        caught="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '✗ (\[FAIL\]|FAIL)' | head -1 | sed -E 's/^ *✗ (\[FAIL\]|FAIL) */"/; s/$/"/')"
+        print -P "%F{green}  ✓ KILLED%f   ${name}  (${why})  %F{8}${took}%f"
+        print -r -- "               caught by: ${caught:-the suite exited non-zero}"
+      fi ;;
+  esac
+}
+
+[[ -n "${JOBS:-}" ]] || JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || print 1)"
+[[ "$JOBS" == <1-> ]] || JOBS=1
+print -P "\n%B── mutants ──%b%F{8}  (unit: ${JOBS} at a time; Mac: one at a time)%f"
+killed=0 survived=0 stale=0
+local -a bad=() running=()
+local -i next=1 i
+mkdir -p "${T}/res"
+# flush : print every finished result that is next in list order
+flush() { while (( next <= ${#todo} )) && [[ -f "${T}/res/${next}" ]]; do report "$next" "${todo[next]}"; next+=1; done; }
+# reap : forget finished jobs (a job is done once its result file is in place)
+reap() { local j; local -a still=(); for j in "${running[@]}"; do [[ -f "${T}/res/${j}" ]] || still+=("$j"); done; running=("${still[@]}"); }
+for (( i = 1; i <= ${#todo}; i++ )); do
+  f=("${(@ps:\x1f:)todo[i]}")
+  if [[ "${f[2]}" == mac:* ]] && (( ! CHECK )); then
+    # the Mac suite uses the one engine and the workspace VMs: nothing else runs beside it
+    while (( ${#running} )); do reap; flush; sleep 0.2; done
+    run_one "$i" "${todo[i]}"; flush; continue
+  fi
+  while (( ${#running} >= JOBS )); do reap; flush; sleep 0.2; done
+  run_one "$i" "${todo[i]}" &
+  running+=("$i")
+  flush
 done
+while (( ${#running} )); do reap; flush; sleep 0.2; done
+wait
+flush
 
 if (( CHECK )); then
   print -P "\n%B  Mutants: $(( ${#todo} - stale )) apply, ${stale} stale%b"

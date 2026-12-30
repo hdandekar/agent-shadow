@@ -62,14 +62,17 @@ export AGENT_SHADOW_ENGINE=container
 
 _pass() { TEST_COUNT=$(( TEST_COUNT + 1 )); PASS_COUNT=$(( PASS_COUNT + 1 )); print -P "%F{green}  ✓ [PASS]%f $1"; }
 _fail() { TEST_COUNT=$(( TEST_COUNT + 1 )); FAIL_COUNT=$(( FAIL_COUNT + 1 )); print -P "%F{red}  ✗ [FAIL]%f $1"; }
+# AGENT_SHADOW_FAIL_FAST=1 (set by tests/mutants.zsh): stop at the first failure, after its details.
+# A mutant is caught by one failing test; the rest of the run would not change that.
+_fail_fast() { [[ -z "${AGENT_SHADOW_FAIL_FAST:-}" ]] || exit 1; }
 assert_equal() {
-  if [[ "$2" == "$3" ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Expected: '$2'"; print -r -- "     Actual  : '$3'"; fi
+  if [[ "$2" == "$3" ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Expected: '$2'"; print -r -- "     Actual  : '$3'"; _fail_fast; fi
 }
 assert_contains() {
-  if [[ "$3" == *"$2"* ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Missing : '$2'"; print -r -- "     In      : '${3[1,400]}'"; fi
+  if [[ "$3" == *"$2"* ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Missing : '$2'"; print -r -- "     In      : '${3[1,400]}'"; _fail_fast; fi
 }
 assert_not_contains() {
-  if [[ "$3" != *"$2"* ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Unexpected: '$2'"; fi
+  if [[ "$3" != *"$2"* ]]; then _pass "$1"; else _fail "$1"; print -r -- "     Unexpected: '$2'"; _fail_fast; fi
 }
 # Timing: each section prints how long it took when the next one starts (and at the end)
 zmodload zsh/datetime
@@ -208,11 +211,15 @@ prg() {
     set -euo pipefail
     source "$1/helpers.zsh"; source "$1/engine.zsh"; source "$1/integrity.zsh"; source "$1/egress.zsh"; source "$1/cmd_register.zsh"
     _ensure_container_system() { true; }
-    _container_names() { print -l agent-ws1 shadow-proxy-ws1 agent-ws2 agent-other; }
+    # GONE_ON_STOP=<name>: that container removes itself when stopped, as a session VM does
+    _container_names() { local c; for c in agent-ws1 shadow-proxy-ws1 agent-ws2 agent-other; do
+      [[ -f "'"${T}/purge/gone"'-$c" ]] || print -r -- "$c"; done; }
     _volume_names() { print -l home-ws1 home-ws2 mise-store; }
     _network_names() { print -l shadow-ws1-net shadow-net; }
-    _eng_stop() { print -r -- "stop:$1" >> "'"${T}/purge/eng.log"'"; }
-    _eng() { print -r -- "eng:$*" >> "'"${T}/purge/eng.log"'"; [[ "${FAIL_VOL:-}" == 1 && "$1 $2" == "volume rm" ]] && return 1 || return 0; }
+    _eng_stop() { print -r -- "stop:$1" >> "'"${T}/purge/eng.log"'"; [[ "$1" == "${GONE_ON_STOP:-}" ]] && : > "'"${T}/purge/gone"'-$1"; return 0; }
+    _eng() { print -r -- "eng:$*" >> "'"${T}/purge/eng.log"'"
+      [[ "$1 $2" == "rm -f" && -f "'"${T}/purge/gone"'-$3" ]] && { print -u2 "Error: notFound: container $3 not found"; return 1; }
+      [[ "${FAIL_VOL:-}" == 1 && "$1 $2" == "volume rm" ]] && return 1 || return 0; }
     eval "$2"
   ' x "$LIB" "$1" 2>&1
 }
@@ -229,6 +236,14 @@ assert_contains "…and removes isolated network" "eng:network rm shadow-ws1-net
 assert_not_contains "…and forgets ws1 from workspaces" "ws1|" "$(<"${T}/purge/config/agent-shadow/workspaces")"
 out="$(prg 'cmd_unregister --purge ws2')"
 assert_not_contains "unregister --purge never removes shared shadow-net" "network rm shadow-net" "$(<"${T}/purge/eng.log")"
+# A session VM that removes itself once stopped is gone, not a failure (e2e hit this on Apple container)
+print -l "ws1|${T}/purge/ws1|ubuntu24|shadow-ws1-net" >> "${T}/purge/config/agent-shadow/workspaces"
+out="$(GONE_ON_STOP=agent-ws1 prg 'cmd_unregister --purge ws1')" && rc=0 || rc=$?
+rm -f "${T}/purge/gone-"*
+assert_equal "unregister --purge succeeds when a VM removed itself when stopped" "0" "$rc"
+assert_contains "…reporting it removed" "Removed container agent-ws1" "$out"
+assert_not_contains "…with no 'could not remove' warning" "Could not remove container agent-ws1" "$out"
+assert_not_contains "…and forgets the workspace" "ws1|" "$(<"${T}/purge/config/agent-shadow/workspaces")"
 fi
 
 # ---------------------------------------------------------------------------
@@ -411,6 +426,37 @@ assert_equal "records DNS answers from Docker embedded DNS (127.0.0.11)" $'DNS\t
 sleep 1.5
 assert_equal "a connection is recorded while tcpdump is still running (not only when it stops)" $'DNS\tlive.example' "$(cut -f2,3 "$TL")"
 wait
+# `traffic` right after a session: the VM is still listed while it shuts down, and exec into it fails.
+# The record must then come from the home volume, never be reported as empty. The fake VM is listed
+# while ${TV}/up exists; exec either works or, like a closing VM, fails and the VM is gone.
+TV="${T}/traffic-vm"; mkdir -p "$TV"
+tv() {
+  TV="$TV" XDG_CONFIG_HOME="${TV}/config" AGENT_SHADOW_ENGINE=docker zsh -c '
+    set -euo pipefail; for f in helpers engine image egress session cmd_traffic; do source "$1/$f.zsh"; done
+    _container_names() { [[ -f "$TV/up" ]] && print agent-app; return 0; }
+    _eng() { print -r -- "$*" >> "$TV/calls"
+      case "$1" in
+        exec) if [[ -f "$TV/closing" ]]; then rm -f "$TV/up"; return 1; fi; print "FROM-VM" ;;
+        run)  [[ "$*" == *"cat /home/agent/.traffic.log"* ]] && print "FROM-VOLUME" ;;
+      esac; return 0; }
+    sleep() { :; }
+    eval "$2"' x "$LIB" "$1" 2>&1
+}
+: > "${TV}/calls"; touch "${TV}/up"; rm -f "${TV}/closing"
+assert_equal "traffic reads the record inside the running VM" "FROM-VM" "$(tv '_traffic_read agent-app home-app img')"
+assert_not_contains "…without starting another container" "run " "$(<"${TV}/calls")"
+: > "${TV}/calls"; touch "${TV}/up" "${TV}/closing"
+assert_equal "a VM still listed but closing (exec fails): the record is read from the home volume" "FROM-VOLUME" \
+  "$(tv '_traffic_read agent-app home-app img')"
+: > "${TV}/calls"; rm -f "${TV}/up" "${TV}/closing"
+assert_equal "no VM: the record is read from the home volume" "FROM-VOLUME" "$(tv '_traffic_read agent-app home-app img')"
+: > "${TV}/calls"; touch "${TV}/up" "${TV}/closing"
+tv '_traffic_clear agent-app home-app img' >/dev/null
+assert_contains "--clear on a closing VM empties the record in the home volume" "AGENT_SHADOW_TRAFFIC_CLEAR=1 --volume home-app:/home/agent" "$(<"${TV}/calls")"
+: > "${TV}/calls"; touch "${TV}/up"; rm -f "${TV}/closing"
+tv '_traffic_clear agent-app home-app img' >/dev/null
+assert_not_contains "--clear on a running VM clears it there, starting no other container" "run " "$(<"${TV}/calls")"
+rm -rf "$TV"
 fi
 
 # ---------------------------------------------------------------------------
@@ -845,6 +891,15 @@ AGENT_SHADOW_CLAIM_TTL=2 vm_dir i; AGENT_SHADOW_CLAIM_TTL=2 sh -c "$KEEPER_SH" k
 sh -c "$SESSION_SH" s "" true; sh -c "$JOIN_SH" j lost
 sleep 4.5
 assert_equal "a claim whose session never came expires" "gone" "$(alive $kp)"
+
+# A claim the keeper listed but can't read any more was just taken over by its session, whose own
+# entry the keeper's list may miss: counted as running (e2e saw a joined session killed, exit 137).
+# The race itself can't be timed here; a claim that can't be read (a folder) stands in for it.
+vm_dir j; sh -c "$KEEPER_SH" k & kp=$!
+sleep 0.5; mkdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"; : > "${AGENT_SHADOW_RUNDIR}/started"; sleep 3
+assert_equal "a claim that can't be read keeps the VM open (its session has just started)" "alive" "$(alive $kp)"
+rmdir "${AGENT_SHADOW_RUNDIR}/sessions/claim-taken"; sleep 2.5
+assert_equal "…and the VM ends once it is gone" "gone" "$(alive $kp)"
 unset AGENT_SHADOW_RUNDIR AGENT_SHADOW_STARTUP AGENT_SHADOW_AS_AGENT
 
 out="$(zsh -c 'source "$1/helpers.zsh"; source "$1/session.zsh"; _eng() { print -u2 -r -- "$*"; }
