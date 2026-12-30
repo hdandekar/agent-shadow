@@ -24,15 +24,9 @@ _uninstall_step() {
 
 # _uninstall_rm <kind> <name> <command…> : one removal; a failure is reported and remembered
 _uninstall_rm() {
-  local kind="$1" name="$2" out
+  local kind="$1" name="$2"
   shift 2
-  if out="$("$@" 2>&1)"; then
-    _ok "Removed ${kind} ${name}"
-  else
-    out="${out##*$'\n'}"
-    _warn "Could not remove ${kind} ${name}${out:+: ${out//\%/%%}}"
-    UNINSTALL_FAILED+=("$name")
-  fi
+  _eng_rm_reported "$kind" "$name" "$@" || UNINSTALL_FAILED+=("$name")
 }
 
 cmd_uninstall() {
