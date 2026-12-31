@@ -535,6 +535,30 @@ _eng_images_all() {
   done
 }
 
+# Apple container uses two images itself, which `image ls` hides: the VM boot image (vminit) and the
+# image builder's. Only the versions in use are hidden: after an upgrade the old one shows up in
+# `image ls`. Each container has its own copy of the boot image, so none needs the old image.
+# _apple_used_images : "vminit <ref>" and "builder <ref>", the ones in use; nothing if unknown
+_apple_used_images() {
+  command -v jq >/dev/null 2>&1 || return 0
+  command container system property list --format json 2>/dev/null | jq -r '
+    "vminit \(.vminit.image // empty)", "builder \(.build.image // empty)"' 2>/dev/null || true
+}
+
+# _apple_hidden_image_parts <ref> : "<snapshot> <bytes>" per unpacked part, as _eng_image_parts, for
+# an image the CLI doesn't list: read from Apple's data folder (state.json: reference -> index
+# digest; the index lists the variants). Fails if the image isn't stored here.
+_apple_hidden_image_parts() {
+  local dir="$(_apple_data_dir)" idx d b
+  idx="$(jq -r --arg r "$1" '.[$r].digest // empty' "${dir}/state.json" 2>/dev/null)" || return 1
+  [[ -n "$idx" ]] || return 1
+  for d in ${(f)"$(jq -r '.manifests[]?.digest // empty' "${dir}/content/blobs/sha256/${idx#sha256:}" 2>/dev/null || true)"}; do
+    d="${d#sha256:}"; b="$(_dir_bytes "${dir}/snapshots/${d}")"
+    [[ -n "$b" ]] && print -r -- "${d} ${b}"
+  done
+  return 0
+}
+
 # _eng_container_bytes <name> : on Apple container the VM's whole disk (its copy of the image's
 # filesystem included); on Docker/Podman what the container wrote on top of its image
 _eng_container_bytes() {

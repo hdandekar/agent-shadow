@@ -69,6 +69,10 @@ _usage_sum() {
   awk 'NF == 2 && $2 ~ /^[0-9]+$/ && !seen[$1]++ { t += $2 } END { printf "%.0f\n", t }'
 }
 
+# _usage_parts_size <"key bytes" lines> : their size for display, ? if there are none
+_usage_parts_size() {
+  if [[ -n "$1" ]]; then _human_bytes "$(print -r -- "$1" | _usage_sum)"; else print "?"; fi
+}
 _usage_row() { printf "%-38s %-26s %10s\n" "$1" "$2" "$(_human_bytes "${3:-}")"; }
 _usage_head() { print -P "\n%B── $1 ──%b"; printf "%-38s %-26s %10s\n" NAME "${2:-WORKSPACE}" SIZE; }
 
@@ -136,11 +140,23 @@ cmd_usage() {
   local -a oparts=() pk=()
   local -A counted=()
   for key in "${parts[@]%% *}"; do counted[$key]=1; done
+  # Apple's own images: the ones in use get their own lines below; an older one is just an image to remove
+  local used_vminit="" used_builder="" vminit_parts="" builder_parts="" old
+  local -a old_refs=()
+  if [[ "$AGENT_ENGINE" == container ]]; then
+    while read -r k v; do
+      case "$k" in vminit) used_vminit="$v" ;; builder) used_builder="$v" ;; esac
+    done < <(_apple_used_images)
+  fi
   for line in ${(f)"$(_eng_images_all)"}; do
     name="${line%%$'\t'*}" p="${line#*$'\t'}"
     _usage_image_is "$name" "${own_imgs[@]}" && continue
-    # Apple's VM boot image starts every container: its own line, never offered for removal
-    boot=0; [[ "$AGENT_ENGINE" == container && "$name" == */apple/containerization/vminit:* ]] && boot=1
+    [[ -n "$name" && ( "$name" == "$used_vminit" || "$name" == "$used_builder" ) ]] && continue
+    old=0
+    [[ -n "$used_vminit" && "$name" == "${used_vminit%:*}":* ]] && old=1
+    [[ -n "$used_builder" && "$name" == "${used_builder%:*}":* ]] && old=1
+    # Which boot image is in use is unknown: its own line, never offered for removal
+    boot=0; [[ "$AGENT_ENGINE" == container && -z "$used_vminit" && "$name" == */apple/containerization/vminit:* ]] && boot=1
     pk=(${=p}) b="" kind=image
     if (( ${#pk} )); then
       b=0
@@ -153,6 +169,10 @@ cmd_usage() {
       done
     fi
     if (( boot )); then vminit="${b:-?}"; continue; fi
+    if (( old )); then
+      old_refs+=("$name"); name="${name##*/}"
+      [[ "$kind" == image ]] && kind="image, old"
+    fi
     others+=("${kind}"$'\t'"$(_usage_image_label "$name")"$'\t'"${b}"); n_imgs=$(( n_imgs + 1 ))
   done
   if [[ "$AGENT_ENGINE" != container ]] && (( n_imgs )); then
@@ -181,6 +201,7 @@ cmd_usage() {
     done
     print
     print -r -- "Not agent-shadow's: $(_human_bytes "$(print -rl -- "${oparts[@]}" | _usage_sum)")$( (( other_unknown )) && print ' (sizes shown as ? are not included)')$( (( shared )) && print ' (an image marked shared holds data already counted: it is counted once)')${layers}; agent-shadow never removes these ('${AGENT_ENGINE} image rm NAME', '${AGENT_ENGINE} rm NAME', '${AGENT_ENGINE} volume rm NAME')."
+    (( ${#old_refs} )) && print -r -- "Left by an older Apple container, no longer used: 'container image rm ${old_refs[*]}' removes it."
   fi
 
   if (( ${#all} )); then
@@ -193,6 +214,14 @@ cmd_usage() {
     b="$(_dir_bytes "$(_apple_data_dir)/containers/buildkit")"
     [[ -n "$b" ]] && print -r -- "Apple's image builder (used by init, not counted above): $(_human_bytes "$b"); 'container builder delete --force' frees it (init starts it again)."
     [[ -n "$vminit" ]] && print -r -- "Apple's VM boot image (vminit, starts every container; keep it, not counted above): $(_human_bytes "$vminit")."
+    if [[ -n "$used_vminit" ]] && vminit_parts="$(_apple_hidden_image_parts "$used_vminit")"; then
+      print -r -- "Apple's VM boot image (${used_vminit##*/}, starts every container; keep it, not counted above): $(_usage_parts_size "$vminit_parts")."
+    fi
+    if [[ -n "$used_builder" ]] && builder_parts="$(_apple_hidden_image_parts "$used_builder")"; then
+      print -r -- "Apple's builder image (${used_builder##*/}, used by init; keep it, not counted above): $(_usage_parts_size "$builder_parts")."
+    fi
+    b="$(_dir_bytes "$(_apple_data_dir)/content")"
+    [[ -n "$b" ]] && print -r -- "Compressed copies Apple container keeps of all images (not counted above): $(_human_bytes "$b")."
   fi
   return 0
 }

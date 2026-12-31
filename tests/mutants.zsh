@@ -201,8 +201,14 @@ m usage-own-total-hides-layer-note unit:usage lib/agent-shadow/cmd_usage.zsh \
   '  [[ "$AGENT_ENGINE" != container ]] && (( ${#own_imgs} > 1 )) && own_note=' '  false && own_note=' \
   "usage gives agent-shadow's Docker/Podman total without saying shared layers can make it high"
 m usage-others-lists-vminit unit:usage lib/agent-shadow/cmd_usage.zsh \
-  '    boot=0; [[ "$AGENT_ENGINE" == container && "$name" == */apple/containerization/vminit:* ]] && boot=1' '    boot=0' \
-  "usage offers Apple's VM boot image (vminit) for removal under not agent-shadow's"
+  '    boot=0; [[ "$AGENT_ENGINE" == container && -z "$used_vminit" && "$name" == */apple/containerization/vminit:* ]] && boot=1' '    boot=0' \
+  "usage offers Apple's VM boot image (vminit) for removal when it can't tell which one is in use"
+m usage-keeps-old-vminit unit:usage lib/agent-shadow/cmd_usage.zsh \
+  '    [[ -n "$used_vminit" && "$name" == "${used_vminit%:*}":* ]] && old=1' '    true' \
+  "usage doesn't say that a VM boot image left by an older Apple container is no longer used"
+m usage-hides-apple-images unit:usage lib/agent-shadow/engine.zsh \
+  '  [[ -n "$idx" ]] || return 1' '  return 1' \
+  "usage leaves out the boot and builder images Apple's image ls hides"
 m usage-shared-part-twice unit:usage lib/agent-shadow/cmd_usage.zsh \
   'NF == 2 && $2 ~ /^[0-9]+$/ && !seen[$1]++ { t += $2 }' 'NF == 2 && $2 ~ /^[0-9]+$/ { t += $2 }' \
   "usage counts an image snapshot two images share twice"

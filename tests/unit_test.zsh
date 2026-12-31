@@ -697,7 +697,7 @@ fake_lists='_APPLE_IMAGES_JSON="$IMGJSON"
   _container_names() { print -l agent-app osc52test buildkit; }
   _image_exists() { [[ "$1" == (agent-base:ubuntu24|agent-proxy:latest) ]]; }; _eng_df_totals() { :; }'
 assert_equal "jq is installed (macOS 15+ has it; usage reads Apple's image list with it)" "yes" "$(command -v jq >/dev/null && print yes)"
-out="$(IMGJSON="$imgjson" AGENT_SHADOW_ENGINE=container us "$fake_lists; cmd_usage")"
+out="$(IMGJSON="$imgjson" AGENT_SHADOW_ENGINE=container us "$fake_lists; _apple_used_images() { :; }; cmd_usage")"
 others="$(print -r -- "$out" | awk '/Not agent-shadow.s \(/ { on = 1 } on')"
 own="$(print -r -- "$out" | awk '/Not agent-shadow.s \(/ { exit } 1')"
 snap() { us "_human_bytes \$(_dir_bytes \"${UC}/apple/snapshots/$1\")"; }
@@ -710,7 +710,7 @@ assert_contains "…an image holding agent-shadow's own snapshot, marked shared"
 assert_contains "…and an image whose snapshot is not found with an unknown size" "$(row gone:1 image none)" "$others"
 assert_equal "…but none of agent-shadow's own items, not Apple's builder, not its VM boot image" "" \
   "$(print -r -- "$others" | awk '$1 == "home-app" || $1 == "agent-app" || $1 == "buildkit" || $1 ~ /^agent-(base|proxy)/ || $1 ~ /vminit/')"
-assert_contains "Apple's VM boot image has its own line, with its size" \
+assert_contains "Apple's VM boot image has its own line, with its size, when the version in use is unknown" \
   "Apple's VM boot image (vminit, starts every container; keep it, not counted above): $(snap v1)." "$out"
 own_total="$(us 'print -r -- "$(_human_bytes $(( $(_eng_volume_bytes home-app) + $(_eng_container_bytes agent-app) + $(_dir_bytes "$AGENT_SHADOW_CONTAINER_DATA/snapshots/a1") + $(_dir_bytes "$AGENT_SHADOW_CONTAINER_DATA/snapshots/a2") )))"')"
 assert_contains "agent-shadow's total counts only its own items" "agent-shadow uses ${own_total}" "$own"
@@ -741,7 +741,32 @@ assert_contains "docker/podman: agent-shadow's total notes that its image sizes 
 out="$(AGENT_SHADOW_ENGINE=docker us "$dfake"'; _eng_df_totals() { :; }; cmd_usage')"
 assert_contains "docker/podman: without the engine's total the images' part is unknown, not a sum of overlapping sizes" \
   "Not agent-shadow's: 0 B (sizes shown as ? are not included) (the images' part is unknown: docker gave no total)" "$out"
-rm -rf "${UC}/apple/volumes/home-other" "${UC}/apple/containers" "${UC}/apple/snapshots"
+# After an upgrade of Apple container: `image ls` hides the boot and builder images in use (v2, k1: only
+# in state.json and the content store) and shows the old boot image (v1)
+for d in v2:700000 k1:900000; do
+  mkdir -p "${UC}/apple/snapshots/${d%%:*}"; head -c "${d#*:}" /dev/urandom > "${UC}/apple/snapshots/${d%%:*}/snapshot.img"
+done
+mkdir -p "${UC}/apple/content/blobs/sha256"
+print '{"ghcr.io/apple/containerization/vminit:0.60.1":{"digest":"sha256:iv2"},"ghcr.io/apple/container-builder-shim/builder:0.13.3":{"digest":"sha256:ik1"}}' > "${UC}/apple/state.json"
+print '{"manifests":[{"digest":"sha256:v2"}]}' > "${UC}/apple/content/blobs/sha256/iv2"
+print '{"manifests":[{"digest":"sha256:k1"},{"digest":"sha256:k2"}]}' > "${UC}/apple/content/blobs/sha256/ik1"
+head -c 400000 /dev/urandom > "${UC}/apple/content/blobs/sha256/layer"
+mkdir -p "${UC}/bin"
+print -r -- '#!/bin/sh
+[ "$*" = "system property list --format json" ] || exit 1
+echo "{\"build\":{\"image\":\"ghcr.io/apple/container-builder-shim/builder:0.13.3\"},\"vminit\":{\"image\":\"ghcr.io/apple/containerization/vminit:0.60.1\"}}"' > "${UC}/bin/container"
+chmod +x "${UC}/bin/container"
+out="$(PATH="${UC}/bin:$PATH" IMGJSON="$imgjson" AGENT_SHADOW_ENGINE=container us "$fake_lists; cmd_usage")"
+assert_contains "an older VM boot image is listed as old, with its size" "$(row vminit:0.54.0 'image, old' v1)" "$out"
+assert_contains "…with the command that removes it" "'container image rm ghcr.io/apple/containerization/vminit:0.54.0' removes it." "$out"
+assert_contains "the VM boot image in use (hidden by image ls) has its own line, with its size" \
+  "Apple's VM boot image (vminit:0.60.1, starts every container; keep it, not counted above): $(snap v2)." "$out"
+assert_equal "…and is the only one to keep" "1" "$(print -r -- "$out" | grep -c 'VM boot image' || true)"
+assert_contains "the builder image in use has its own line, with its size" \
+  "Apple's builder image (builder:0.13.3, used by init; keep it, not counted above): $(snap k1)." "$out"
+assert_contains "the compressed copies of all images have their own line" \
+  "Compressed copies Apple container keeps of all images (not counted above): $(us "_human_bytes \$(_dir_bytes \"${UC}/apple/content\")")." "$out"
+rm -rf "${UC}/apple/volumes/home-other" "${UC}/apple/containers" "${UC}/apple/snapshots" "${UC}/apple/content" "${UC}/apple/state.json"
 assert_equal "a part two images share (one snapshot) is counted once in the total" "105" \
   "$(us 'print -l "d1 100" "d1 100" "d2 5" | _usage_sum')"
 head -c 2000000 /dev/urandom > "${UC}/apple/volumes/home-app/volume.img"
