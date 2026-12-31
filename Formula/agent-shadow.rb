@@ -2,7 +2,7 @@ class AgentShadow < Formula
   desc "Run coding agents in per-project Apple Container workspaces"
   homepage "https://github.com/hdandekar/agent-shadow"
   url "https://github.com/hdandekar/agent-shadow/releases/download/v0.3.3/agent-shadow-0.3.3.tar.gz"
-  sha256 "3e8e49fbe4275ba48dadfb8ed90cfe103154f700cb84a005021f36cadd4656cb"
+  sha256 "66e9a92268d2b0869abfbb21ed45efe13a1bce721744d870a0ec45f37194cfb2"
   license "MIT"
 
   # Apple's container CLI is in homebrew-core (Formula/c/container.rb).
