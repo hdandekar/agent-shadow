@@ -1,7 +1,7 @@
 class AgentShadow < Formula
   desc "Run coding agents in per-project Apple Container workspaces"
   homepage "https://github.com/hdandekar/agent-shadow"
-  url "https://github.com/hdandekar/agent-shadow/releases/download/v0.3.2/agent-shadow-0.3.2.tar.gz"
+  url "https://github.com/hdandekar/agent-shadow/releases/download/v0.3.3/agent-shadow-0.3.3.tar.gz"
   sha256 "3e8e49fbe4275ba48dadfb8ed90cfe103154f700cb84a005021f36cadd4656cb"
   license "MIT"
 
@@ -36,6 +36,6 @@ class AgentShadow < Formula
   end
 
   test do
-    assert_match "agent-shadow 0.3.2", shell_output("#{bin}/agent-shadow --version")
+    assert_match "agent-shadow 0.3.3", shell_output("#{bin}/agent-shadow --version")
   end
 end
